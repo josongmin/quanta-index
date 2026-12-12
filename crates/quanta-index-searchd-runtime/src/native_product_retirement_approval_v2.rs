@@ -59,14 +59,13 @@ impl VerifiedApprovalV2 {
                 &self.deployment_lock,
                 Some(budget),
             )?;
-            // The installed trust check stats the held descriptor and its name.
             budget.charge(WorkUsage {
-                reads: 2,
+                reads: self.signed.current_validation_reads_v2(),
                 ..WorkUsage::default()
             })?;
             self.signed
-                .require_current_rotation_lock_v2()
-                .context("installed retirement rotation lock changed before serving")?;
+                .require_current_v2()
+                .context("installed retirement approval changed before serving")?;
             budget.checkpoint()?;
             Ok(())
         }

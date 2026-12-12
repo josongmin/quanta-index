@@ -208,13 +208,20 @@ fn retirement_receipt_requires_the_verified_installation_snapshot() {
         leases_v1: Vec::new(),
         refusal_v1: None,
     };
-    let selected = verify_signed_install_v1(
-        &mut context,
-        &fixture.trust_v1,
-        &fixture.anchor_v1,
-        fixture.owner_uid_v1,
-    )
-    .expect("verify installation before reading any receipt");
+    let capture = |context: &mut VerifyContextV1<'_, UnmeteredInstalledAdmissionV1>,
+                   fixture: &FixtureV1| {
+        let mut authority = Vec::new();
+        let selected = verify_signed_install_with_authority_v1(
+            context,
+            &fixture.trust_v1,
+            &fixture.anchor_v1,
+            fixture.owner_uid_v1,
+            Some(&mut authority),
+        )
+        .expect("verify installation before reading any receipt");
+        (selected, authority)
+    };
+    let (selected, _initial_authority) = capture(&mut context, &fixture);
     let active_digest = sha256_v1(&selected.active_envelope_v1);
     let payload = serde_json::json!({
         "schema_version": "semantica-installed-native-q-approval/v2",
@@ -253,35 +260,73 @@ fn retirement_receipt_requires_the_verified_installation_snapshot() {
         );
     };
     let publish = |payload: &Value, key: [u8; 32]| publish_at(&receipt, payload, key);
-    let capture = |context: &mut VerifyContextV1<'_, UnmeteredInstalledAdmissionV1>| {
-        verify_signed_install_v1(
-            context,
-            &fixture.trust_v1,
-            &fixture.anchor_v1,
-            fixture.owner_uid_v1,
-        )
-        .expect("verify installation")
-    };
-    let verify = |context: &mut VerifyContextV1<'_, UnmeteredInstalledAdmissionV1>, snapshot| {
+    let verify = |context: &mut VerifyContextV1<'_, UnmeteredInstalledAdmissionV1>,
+                  (snapshot, authority)| {
         verify_retirement_receipt_v2(
             context,
             snapshot,
             &receipt,
             &fixture.trust_v1,
             fixture.owner_uid_v1,
+            authority,
         )
     };
     publish(&payload, [7; 32]);
-    let snapshot = capture(&mut context);
-    assert_eq!(
-        verify(&mut context, snapshot)
-            .expect("matching receipt")
-            .payload_v2(),
-        &payload
-    );
+    let snapshot = capture(&mut context, &fixture);
+    let verified = verify(&mut context, snapshot).expect("matching receipt");
+    assert_eq!(verified.payload_v2(), &payload);
+    assert_eq!(verified.current_validation_reads_v2(), 12);
+    verified
+        .require_current_v2()
+        .expect("current approval cohort");
 
-    let old_generation = capture(&mut context);
-    let old_key = capture(&mut context);
+    let replace_identical = |path: &Path| {
+        let retained = path.with_extension("retained");
+        fs::rename(path, &retained).expect("hold original name and inode");
+        let original = fs::metadata(&retained).expect("original file");
+        write_v1(
+            path,
+            &fs::read(&retained).expect("original bytes"),
+            original.mode() & 0o777,
+        );
+        assert_ne!(
+            original.ino(),
+            fs::metadata(path).expect("replacement file").ino()
+        );
+        retained
+    };
+    let snapshot = capture(&mut context, &fixture);
+    let retained = replace_identical(&selected.manifest_path_v1);
+    assert!(matches!(
+        verify(&mut context, snapshot),
+        Err(InstalledTrustErrorV1::InvalidActiveGeneration)
+    ));
+    fs::rename(retained, &selected.manifest_path_v1).expect("restore original manifest");
+    for path in [
+        receipt.clone(),
+        fixture.trust_v1.join("deployment-public-key.bin"),
+        fixture.trust_v1.join("active-generation.json"),
+        fixture.anchor_v1.join("install/records/active.json"),
+        selected.manifest_path_v1.clone(),
+    ] {
+        let snapshot = capture(&mut context, &fixture);
+        let verified = verify(&mut context, snapshot).expect("authorize the current cohort");
+        let retained = replace_identical(&path);
+        assert_eq!(
+            verified.require_current_v2(),
+            Err(InstalledTrustErrorV1::InvalidActiveGeneration),
+            "{}",
+            path.display(),
+        );
+        assert_eq!(
+            fs::read(&path).expect("preserved replacement"),
+            fs::read(&retained).expect("preserved original")
+        );
+        fs::rename(retained, path).expect("restore original inode");
+    }
+
+    let old_generation = capture(&mut context, &fixture);
+    let old_key = capture(&mut context, &fixture);
     // The new key and generation bytes are each valid for the same manifest.
     // A consumer must not mix these bytes with a snapshot it already verified.
     let mut replacement: Value =
@@ -308,7 +353,7 @@ fn retirement_receipt_requires_the_verified_installation_snapshot() {
         verify(&mut context, old_generation),
         Err(InstalledTrustErrorV1::InvalidActiveGeneration)
     ));
-    let rotated = capture(&mut context);
+    let rotated = capture(&mut context, &fixture);
     let verified = verify(&mut context, rotated).expect("current installation receipt");
     verified
         .require_current_rotation_lock_v2()
@@ -320,7 +365,8 @@ fn retirement_receipt_requires_the_verified_installation_snapshot() {
         Err(InstalledTrustErrorV1::InvalidSignature)
     ));
 
-    publish(&payload, [7; 32]);
+    publish(&foreign_generation, [8; 32]);
+    let lock_candidate = capture(&mut context, &fixture);
     let lock = fixture.trust_v1.join("rotation.lock");
     fs::rename(&lock, fixture.trust_v1.join("old-rotation.lock")).expect("rotate lock path");
     write_v1(&lock, b"", 0o444);
@@ -329,13 +375,7 @@ fn retirement_receipt_requires_the_verified_installation_snapshot() {
         Err(InstalledTrustErrorV1::MissingOrUnsafeTrustRoot)
     ));
     assert!(matches!(
-        verify_retirement_receipt_v2(
-            &mut context,
-            selected,
-            &receipt,
-            &fixture.trust_v1,
-            fixture.owner_uid_v1,
-        ),
+        verify(&mut context, lock_candidate),
         Err(InstalledTrustErrorV1::MissingOrUnsafeTrustRoot)
     ));
 
@@ -356,30 +396,22 @@ fn retirement_receipt_requires_the_verified_installation_snapshot() {
         let fixture = FixtureV1::new_v1();
         fixture.resign_active_with_grant_v1(schema, name, grant.clone(), domain);
         let receipt = fixture.anchor_v1.join("approval.json");
-        let capture = |context: &mut VerifyContextV1<'_, UnmeteredInstalledAdmissionV1>| {
-            verify_signed_install_v1(
-                context,
-                &fixture.trust_v1,
-                &fixture.anchor_v1,
-                fixture.owner_uid_v1,
-            )
-            .expect("verify installation with a Q grant")
-        };
-        let snapshot = capture(&mut context);
+        let snapshot = capture(&mut context, &fixture);
         let mut matching = payload.clone();
         matching["active_generation_sha256"] =
-            Value::String(sha256_v1(&snapshot.active_envelope_v1));
-        matching["release_manifest_sha256"] = Value::String(snapshot.manifest_digest_v1.clone());
+            Value::String(sha256_v1(&snapshot.0.active_envelope_v1));
+        matching["release_manifest_sha256"] = Value::String(snapshot.0.manifest_digest_v1.clone());
         matching["q_elf_sha256"] = grant["q_image_sha256"].clone();
         matching["config_sha256"] = grant["q_config_sha256"].clone();
         let verify = |context: &mut VerifyContextV1<'_, UnmeteredInstalledAdmissionV1>,
-                      snapshot| {
+                      (snapshot, authority)| {
             verify_retirement_receipt_v2(
                 context,
                 snapshot,
                 &receipt,
                 &fixture.trust_v1,
                 fixture.owner_uid_v1,
+                authority,
             )
         };
         publish_at(&receipt, &matching, [7; 32]);
@@ -389,7 +421,7 @@ fn retirement_receipt_requires_the_verified_installation_snapshot() {
             let mut foreign = matching.clone();
             foreign[field] = Value::String(sha256_v1(b"foreign Q grant"));
             publish_at(&receipt, &foreign, [7; 32]);
-            let snapshot = capture(&mut context);
+            let snapshot = capture(&mut context, &fixture);
             assert!(matches!(
                 verify(&mut context, snapshot),
                 Err(InstalledTrustErrorV1::InvalidActiveGeneration)

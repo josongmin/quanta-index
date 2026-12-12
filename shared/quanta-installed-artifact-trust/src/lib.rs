@@ -314,6 +314,31 @@ impl<A: InstalledArtifactTrustAdmissionV1> VerifyContextV1<'_, A> {
         bounded_read_expected_v1(file_v1, limit_v1, Some(size_v1))
     }
 
+    fn read_install_authority_v1(
+        &mut self,
+        path_v1: &Path,
+        file_v1: &File,
+        limit_v1: u64,
+        retained_v1: Option<&mut Vec<InstalledAuthorityFileV1>>,
+    ) -> Result<Vec<u8>, InstalledTrustErrorV1> {
+        let Some(retained_v1) = retained_v1 else {
+            return self.bounded_read_v1(file_v1, limit_v1);
+        };
+        self.io_v1()?;
+        let file_v1 = file_v1.try_clone().map_err(|_| InstalledTrustErrorV1::Io)?;
+        self.io_v1()?;
+        let observed_v1 = file_v1.metadata().map_err(|_| InstalledTrustErrorV1::Io)?;
+        let raw_v1 = self.bounded_read_v1(&file_v1, limit_v1)?;
+        let authority_v1 = InstalledAuthorityFileV1 {
+            path_v1: path_v1.to_path_buf(),
+            file_v1,
+            observed_v1,
+        };
+        authority_v1.require_current_v1(self)?;
+        retained_v1.push(authority_v1);
+        Ok(raw_v1)
+    }
+
     fn digest_v1(
         &mut self,
         file_v1: &File,
@@ -684,6 +709,49 @@ fn digest_file_with_admission_v1(
 }
 
 #[cfg(target_os = "linux")]
+struct InstalledAuthorityFileV1 {
+    path_v1: PathBuf,
+    file_v1: File,
+    observed_v1: Metadata,
+}
+
+#[cfg(target_os = "linux")]
+impl InstalledAuthorityFileV1 {
+    fn require_current_v1<A: InstalledArtifactTrustAdmissionV1>(
+        &self,
+        context_v1: &mut VerifyContextV1<'_, A>,
+    ) -> Result<(), InstalledTrustErrorV1> {
+        use std::os::unix::fs::MetadataExt;
+
+        let same_version_v1 = |candidate_v1: &Metadata| {
+            let original_v1 = &self.observed_v1;
+            same_image_v1(original_v1, candidate_v1)
+                && original_v1.mode() == candidate_v1.mode()
+                && original_v1.uid() == candidate_v1.uid()
+                && original_v1.gid() == candidate_v1.gid()
+                && (original_v1.mtime(), original_v1.mtime_nsec())
+                    == (candidate_v1.mtime(), candidate_v1.mtime_nsec())
+                && (original_v1.ctime(), original_v1.ctime_nsec())
+                    == (candidate_v1.ctime(), candidate_v1.ctime_nsec())
+        };
+        context_v1.io_v1()?;
+        let held_v1 = self
+            .file_v1
+            .metadata()
+            .map_err(|_| InstalledTrustErrorV1::Io)?;
+        context_v1.io_v1()?;
+        let named_v1 = self
+            .path_v1
+            .symlink_metadata()
+            .map_err(|_| InstalledTrustErrorV1::Io)?;
+        if !same_version_v1(&held_v1) || !same_version_v1(&named_v1) {
+            return Err(InstalledTrustErrorV1::InvalidActiveGeneration);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[derive(Debug)]
 struct VerifiedSignedInstallV1 {
     envelope_v1: Value,
@@ -748,6 +816,23 @@ fn verify_signed_install_v1<A: InstalledArtifactTrustAdmissionV1>(
     anchor_v1: &Path,
     owner_uid_v1: u32,
 ) -> Result<VerifiedSignedInstallV1, InstalledTrustErrorV1> {
+    verify_signed_install_with_authority_v1(
+        context_v1,
+        trust_root_v1,
+        anchor_v1,
+        owner_uid_v1,
+        None,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn verify_signed_install_with_authority_v1<A: InstalledArtifactTrustAdmissionV1>(
+    context_v1: &mut VerifyContextV1<'_, A>,
+    trust_root_v1: &Path,
+    anchor_v1: &Path,
+    owner_uid_v1: u32,
+    mut retained_v1: Option<&mut Vec<InstalledAuthorityFileV1>>,
+) -> Result<VerifiedSignedInstallV1, InstalledTrustErrorV1> {
     context_v1.protected_chain_v1(anchor_v1, trust_root_v1, owner_uid_v1)?;
     let rotation_lock_v1 = context_v1.open_v1(
         anchor_v1,
@@ -766,23 +851,20 @@ fn verify_signed_install_v1<A: InstalledArtifactTrustAdmissionV1>(
         })?;
     }
     context_v1.require_named_rotation_lock_v1(trust_root_v1, &rotation_lock_v1, owner_uid_v1)?;
-    let key_v1 = context_v1.open_v1(
-        anchor_v1,
-        &trust_root_v1.join("deployment-public-key.bin"),
-        owner_uid_v1,
-        false,
-    )?;
+    let key_path_v1 = trust_root_v1.join("deployment-public-key.bin");
+    let key_v1 = context_v1.open_v1(anchor_v1, &key_path_v1, owner_uid_v1, false)?;
     let key_bytes_v1: [u8; 32] = context_v1
-        .bounded_read_v1(&key_v1, 32)?
+        .read_install_authority_v1(&key_path_v1, &key_v1, 32, retained_v1.as_deref_mut())?
         .try_into()
         .map_err(|_| InstalledTrustErrorV1::InvalidActiveGeneration)?;
-    let active_v1 = context_v1.open_v1(
-        anchor_v1,
-        &trust_root_v1.join("active-generation.json"),
-        owner_uid_v1,
-        false,
+    let active_path_v1 = trust_root_v1.join("active-generation.json");
+    let active_v1 = context_v1.open_v1(anchor_v1, &active_path_v1, owner_uid_v1, false)?;
+    let raw_v1 = context_v1.read_install_authority_v1(
+        &active_path_v1,
+        &active_v1,
+        MAX_ACTIVE_BYTES_V1,
+        retained_v1.as_deref_mut(),
     )?;
-    let raw_v1 = context_v1.bounded_read_v1(&active_v1, MAX_ACTIVE_BYTES_V1)?;
     context_v1.checkpoint_v1()?;
     let envelope_v1 = decode_unique_json_value_v1(&raw_v1)
         .map_err(|_| InstalledTrustErrorV1::InvalidActiveGeneration)?;
@@ -879,13 +961,14 @@ fn verify_signed_install_v1<A: InstalledArtifactTrustAdmissionV1>(
         .ok_or(InstalledTrustErrorV1::InvalidActiveGeneration)?;
     let install_root_v1 = PathBuf::from(field_v1(payload_v1, "install_root")?);
     context_v1.protected_chain_v1(anchor_v1, &install_root_v1, owner_uid_v1)?;
-    let active_record_v1 = context_v1.open_v1(
-        anchor_v1,
-        &install_root_v1.join("records/active.json"),
-        owner_uid_v1,
-        false,
+    let record_path_v1 = install_root_v1.join("records/active.json");
+    let active_record_v1 = context_v1.open_v1(anchor_v1, &record_path_v1, owner_uid_v1, false)?;
+    let active_bytes_v1 = context_v1.read_install_authority_v1(
+        &record_path_v1,
+        &active_record_v1,
+        MAX_AG5_RECORD_BYTES_V1,
+        retained_v1.as_deref_mut(),
     )?;
-    let active_bytes_v1 = context_v1.bounded_read_v1(&active_record_v1, MAX_AG5_RECORD_BYTES_V1)?;
     context_v1.hash_v1(active_bytes_v1.len() as u64)?;
     if sha256_v1(&active_bytes_v1) != field_v1(payload_v1, "ag5_active_record_sha256")? {
         return Err(InstalledTrustErrorV1::InvalidActiveGeneration);
@@ -912,7 +995,12 @@ fn verify_signed_install_v1<A: InstalledArtifactTrustAdmissionV1>(
     context_v1.protected_chain_v1(anchor_v1, &release_root_v1, owner_uid_v1)?;
     let manifest_path_v1 = release_root_v1.join("share/quanta/release-manifest.json");
     let manifest_v1 = context_v1.open_v1(anchor_v1, &manifest_path_v1, owner_uid_v1, false)?;
-    let manifest_bytes_v1 = context_v1.bounded_read_v1(&manifest_v1, MAX_MANIFEST_BYTES_V1)?;
+    let manifest_bytes_v1 = context_v1.read_install_authority_v1(
+        &manifest_path_v1,
+        &manifest_v1,
+        MAX_MANIFEST_BYTES_V1,
+        retained_v1,
+    )?;
     context_v1.hash_v1(manifest_bytes_v1.len() as u64)?;
     if sha256_v1(&manifest_bytes_v1) != manifest_digest_v1 {
         return Err(InstalledTrustErrorV1::InvalidActiveGeneration);

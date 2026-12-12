@@ -9,13 +9,14 @@ const APPROVAL_DOMAIN_V2: &[u8] = b"semantica.installed-native-q-approval.v2\n";
 const APPROVAL_SCHEMA_V2: &str = "semantica-installed-native-q-approval/v2";
 const MAX_APPROVAL_BYTES_V2: u64 = 8 * 1024;
 
-/// A signed receipt with the installation rotation lock retained for its user.
+/// A signed receipt with its authority files and the installation rotation lock retained.
 /// No caller-provided key or active generation can construct this capability.
 pub struct VerifiedNativeQRetirementApprovalV2 {
     payload_v2: Value,
     trust_root_v2: PathBuf,
     owner_uid_v2: u32,
     rotation_lock_v2: File,
+    authority_v2: Vec<InstalledAuthorityFileV1>,
 }
 
 impl VerifiedNativeQRetirementApprovalV2 {
@@ -37,6 +38,35 @@ impl VerifiedNativeQRetirementApprovalV2 {
             self.owner_uid_v2,
         )
     }
+
+    /// The final check stats the descriptor and the name of each retained file and lock.
+    pub fn current_validation_reads_v2(&self) -> u64 {
+        2 * (self.authority_v2.len() as u64 + 1)
+    }
+
+    pub fn require_current_v2(&self) -> Result<(), InstalledTrustErrorV1> {
+        let mut admission_v2 = UnmeteredInstalledAdmissionV1;
+        let mut context_v2 = VerifyContextV1 {
+            admission_v1: &mut admission_v2,
+            leases_v1: Vec::new(),
+            refusal_v1: None,
+        };
+        self.require_current_with_context_v2(&mut context_v2)
+    }
+
+    fn require_current_with_context_v2(
+        &self,
+        context_v2: &mut VerifyContextV1<'_, UnmeteredInstalledAdmissionV1>,
+    ) -> Result<(), InstalledTrustErrorV1> {
+        for file_v2 in &self.authority_v2 {
+            file_v2.require_current_v1(context_v2)?;
+        }
+        context_v2.require_named_rotation_lock_v1(
+            &self.trust_root_v2,
+            &self.rotation_lock_v2,
+            self.owner_uid_v2,
+        )
+    }
 }
 
 /// `receipt_path_v2` is only a locator. Its signature, active generation and
@@ -52,13 +82,21 @@ pub fn verify_native_q_retirement_approval_v2(
     };
     let trust_root_v2 = Path::new(TRUST_ROOT_V1);
     let anchor_v2 = Path::new("/");
-    let selected_v2 = verify_signed_install_v1(&mut context_v2, trust_root_v2, anchor_v2, 0)?;
+    let mut authority_v2 = Vec::new();
+    let selected_v2 = verify_signed_install_with_authority_v1(
+        &mut context_v2,
+        trust_root_v2,
+        anchor_v2,
+        0,
+        Some(&mut authority_v2),
+    )?;
     verify_retirement_receipt_v2(
         &mut context_v2,
         selected_v2,
         receipt_path_v2,
         trust_root_v2,
         0,
+        authority_v2,
     )
 }
 
@@ -68,6 +106,7 @@ pub(super) fn verify_retirement_receipt_v2(
     receipt_path_v2: &Path,
     trust_root_v2: &Path,
     owner_uid_v2: u32,
+    mut authority_v2: Vec<InstalledAuthorityFileV1>,
 ) -> Result<VerifiedNativeQRetirementApprovalV2, InstalledTrustErrorV1> {
     let active_sha_v2 = sha256_v1(&selected_v2.active_envelope_v1);
     if !receipt_path_v2.is_absolute() {
@@ -87,7 +126,12 @@ pub(super) fn verify_retirement_receipt_v2(
     {
         return Err(InstalledTrustErrorV1::InvalidActiveGeneration);
     }
-    let raw_v2 = context_v2.bounded_read_v1(&receipt_v2, MAX_APPROVAL_BYTES_V2)?;
+    let raw_v2 = context_v2.read_install_authority_v1(
+        receipt_path_v2,
+        &receipt_v2,
+        MAX_APPROVAL_BYTES_V2,
+        Some(&mut authority_v2),
+    )?;
     let envelope_v2: Value = serde_json::from_slice(&raw_v2)
         .map_err(|_| InstalledTrustErrorV1::InvalidActiveGeneration)?;
     let fields_v2 = envelope_v2
@@ -163,15 +207,13 @@ pub(super) fn verify_retirement_receipt_v2(
         .deployment_key_v1
         .verify_strict(&signed_v2, &Signature::from_bytes(&signature_v2))
         .map_err(|_| InstalledTrustErrorV1::InvalidSignature)?;
-    context_v2.require_named_rotation_lock_v1(
-        trust_root_v2,
-        &selected_v2.rotation_lock_v1,
-        owner_uid_v2,
-    )?;
-    Ok(VerifiedNativeQRetirementApprovalV2 {
+    let verified_v2 = VerifiedNativeQRetirementApprovalV2 {
         payload_v2: payload_v2.clone(),
         trust_root_v2: trust_root_v2.to_path_buf(),
         owner_uid_v2,
         rotation_lock_v2: selected_v2.rotation_lock_v1,
-    })
+        authority_v2,
+    };
+    verified_v2.require_current_with_context_v2(context_v2)?;
+    Ok(verified_v2)
 }
