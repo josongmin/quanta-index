@@ -1,13 +1,10 @@
 use super::custody_error_v1;
+use super::namespace_cleanup::cleanup_owned_namespace_v1;
 use crate::{ExplicitFdProcessErrorV1, SpawnedProcessV1};
 use std::ffi::{CStr, CString};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-
-const STDIN_NAME_V1: &[u8] = b"stdin\0";
-const STDOUT_NAME_V1: &[u8] = b"stdout\0";
-const STDERR_NAME_V1: &[u8] = b"stderr\0";
 
 pub(super) struct DarwinStdioFifosV1 {
     directory_path_v1: CString,
@@ -39,7 +36,6 @@ impl DarwinStdioFifosV1 {
             parent_stdout_v1: None,
             parent_stderr_v1: None,
         };
-        fifos_v1.create_entries_v1()?;
         fifos_v1.open_parent_ends_v1()?;
         fifos_v1.freeze_paths_v1()?;
         fifos_v1.verify_before_spawn_v1()?;
@@ -78,6 +74,7 @@ impl DarwinStdioFifosV1 {
                     errno_v1: libc::EIO,
                 })?;
         clear_nonblocking_v1(stderr_v1.as_fd())?;
+        self.cleanup_v1();
         drop(self.stdin_guard_v1.take());
         let stdin_v1 =
             self.parent_stdin_v1
@@ -110,57 +107,48 @@ impl DarwinStdioFifosV1 {
         })
     }
 
-    fn create_entries_v1(&mut self) -> Result<(), ExplicitFdProcessErrorV1> {
-        for name_v1 in [STDIN_NAME_V1, STDOUT_NAME_V1, STDERR_NAME_V1] {
-            // SAFETY: mkfifoat is rooted at the unique private directory and
-            // each constant is NUL-terminated with a distinct name.
-            if unsafe {
-                libc::mkfifoat(
-                    self.directory_v1.as_raw_fd(),
-                    name_v1.as_ptr().cast(),
-                    0o600,
-                )
-            } != 0
-            {
-                return Err(custody_error_v1("mkfifoat_stdio_v1"));
-            }
+    fn create_entry_v1(&self, name_v1: &CStr) -> Result<OwnedFd, ExplicitFdProcessErrorV1> {
+        let parent_v1 = self.directory_v1.as_raw_fd();
+        // SAFETY: mkfifoat is rooted at the private directory and name is NUL-terminated.
+        if unsafe { libc::mkfifoat(parent_v1, name_v1.as_ptr(), 0o600) } != 0 {
+            return Err(custody_error_v1("mkfifoat_stdio_v1"));
         }
-        Ok(())
+        let created_v1 = stat_at_v1(parent_v1, name_v1)?;
+        let endpoint_v1 = open_fifo_at_v1(parent_v1, name_v1, libc::O_RDONLY | libc::O_NONBLOCK)?;
+        if !is_private_fifo_v1(&created_v1)
+            || !same_node_v1(&created_v1, &fstat_v1(endpoint_v1.as_fd())?)
+        {
+            return Err(invariant_error_v1("new_stdio_fifo_identity_drift_v1"));
+        }
+        Ok(endpoint_v1)
     }
 
     fn open_parent_ends_v1(&mut self) -> Result<(), ExplicitFdProcessErrorV1> {
-        self.stdin_guard_v1 = Some(open_fifo_v1(
-            &self.stdin_path_v1,
-            libc::O_RDONLY | libc::O_NONBLOCK,
-        )?);
-        self.parent_stdin_v1 = Some(open_fifo_v1(&self.stdin_path_v1, libc::O_WRONLY)?);
-        self.parent_stdout_v1 = Some(open_fifo_v1(
-            &self.stdout_path_v1,
-            libc::O_RDONLY | libc::O_NONBLOCK,
-        )?);
-        self.parent_stderr_v1 = Some(open_fifo_v1(
-            &self.stderr_path_v1,
-            libc::O_RDONLY | libc::O_NONBLOCK,
-        )?);
+        self.stdin_guard_v1 = Some(self.create_entry_v1(c"stdin")?);
+        self.parent_stdout_v1 = Some(self.create_entry_v1(c"stdout")?);
+        self.parent_stderr_v1 = Some(self.create_entry_v1(c"stderr")?);
+        let stdin_v1 = open_fifo_at_v1(
+            self.directory_v1.as_raw_fd(),
+            c"stdin",
+            libc::O_WRONLY | libc::O_NONBLOCK,
+        )?;
+        clear_nonblocking_v1(stdin_v1.as_fd())?;
+        self.parent_stdin_v1 = Some(stdin_v1);
         Ok(())
     }
 
     fn freeze_paths_v1(&mut self) -> Result<(), ExplicitFdProcessErrorV1> {
-        for path_v1 in [
-            &self.stdin_path_v1,
-            &self.stdout_path_v1,
-            &self.stderr_path_v1,
+        for endpoint_v1 in [
+            &self.stdin_guard_v1,
+            &self.parent_stdout_v1,
+            &self.parent_stderr_v1,
         ] {
-            // SAFETY: chflags targets only entries in the owned private directory.
-            if unsafe { libc::chflags(path_v1.as_ptr(), libc::UF_IMMUTABLE) } != 0 {
-                return Err(custody_error_v1("chflags_stdio_fifo_v1"));
-            }
+            let file_v1 = endpoint_v1
+                .as_ref()
+                .ok_or_else(|| invariant_error_v1("stdio_endpoint_missing_during_freeze_v1"))?;
+            freeze_descriptor_v1(file_v1.as_fd())?;
         }
-        // SAFETY: freezing the completed directory prevents path substitution
-        // between action construction and posix_spawn.
-        if unsafe { libc::fchflags(self.directory_v1.as_raw_fd(), libc::UF_IMMUTABLE) } != 0 {
-            return Err(custody_error_v1("fchflags_stdio_directory_v1"));
-        }
+        freeze_descriptor_v1(self.directory_v1.as_fd())?;
         // SAFETY: fsync persists the complete FIFO namespace before spawn.
         if unsafe { libc::fsync(self.directory_v1.as_raw_fd()) } != 0 {
             return Err(custody_error_v1("fsync_stdio_directory_v1"));
@@ -170,6 +158,13 @@ impl DarwinStdioFifosV1 {
 
     pub(super) fn verify_before_spawn_v1(&self) -> Result<(), ExplicitFdProcessErrorV1> {
         verify_private_directory_binding_v1(&self.directory_path_v1, self.directory_v1.as_fd())?;
+        verify_fifo_binding_v1(
+            &self.stdin_path_v1,
+            self.stdin_guard_v1
+                .as_ref()
+                .ok_or_else(|| invariant_error_v1("stdin_fifo_guard_missing_during_verify_v1"))?
+                .as_fd(),
+        )?;
         verify_fifo_binding_v1(
             &self.stdin_path_v1,
             self.parent_stdin_v1
@@ -192,29 +187,23 @@ impl DarwinStdioFifosV1 {
                 .as_fd(),
         )
     }
+
+    fn cleanup_v1(&self) {
+        cleanup_owned_namespace_v1(
+            &self.directory_path_v1,
+            self.directory_v1.as_fd(),
+            &[
+                (c"stdin", self.stdin_guard_v1.as_ref().map(AsFd::as_fd)),
+                (c"stdout", self.parent_stdout_v1.as_ref().map(AsFd::as_fd)),
+                (c"stderr", self.parent_stderr_v1.as_ref().map(AsFd::as_fd)),
+            ],
+        );
+    }
 }
 
 impl Drop for DarwinStdioFifosV1 {
     fn drop(&mut self) {
-        // BEST-EFFORT: Drop cleanup must not mask the authoritative spawn error.
-        // Construction may fail after freezing only a prefix of the namespace,
-        // so cleanup always attempts to clear every launcher-owned flag.
-        // SAFETY: flags are cleared only on launcher-owned paths.
-        unsafe { libc::fchflags(self.directory_v1.as_raw_fd(), 0) };
-        for path_v1 in [
-            &self.stdin_path_v1,
-            &self.stdout_path_v1,
-            &self.stderr_path_v1,
-        ] {
-            // SAFETY: flags are cleared only on launcher-owned paths.
-            unsafe { libc::chflags(path_v1.as_ptr(), 0) };
-        }
-        for name_v1 in [STDIN_NAME_V1, STDOUT_NAME_V1, STDERR_NAME_V1] {
-            // SAFETY: unlinkat is rooted at the launcher-owned directory.
-            unsafe { libc::unlinkat(self.directory_v1.as_raw_fd(), name_v1.as_ptr().cast(), 0) };
-        }
-        // SAFETY: directory path is the unique mkdtemp result.
-        unsafe { libc::rmdir(self.directory_path_v1.as_ptr()) };
+        self.cleanup_v1();
     }
 }
 
@@ -253,15 +242,34 @@ fn open_directory_v1(path_v1: &CStr) -> Result<OwnedFd, ExplicitFdProcessErrorV1
     owned_fd_v1(raw_v1, "open_stdio_directory_v1")
 }
 
+#[cfg(test)]
 fn open_fifo_v1(path_v1: &CStr, flags_v1: i32) -> Result<OwnedFd, ExplicitFdProcessErrorV1> {
-    // SAFETY: open atomically applies CLOEXEC; O_NOFOLLOW prevents substitution.
+    open_fifo_at_v1(libc::AT_FDCWD, path_v1, flags_v1)
+}
+
+fn open_fifo_at_v1(
+    parent_v1: i32,
+    name_v1: &CStr,
+    flags_v1: i32,
+) -> Result<OwnedFd, ExplicitFdProcessErrorV1> {
+    // SAFETY: parent is live and openat atomically applies CLOEXEC and NOFOLLOW.
     let raw_v1 = unsafe {
-        libc::open(
-            path_v1.as_ptr(),
+        libc::openat(
+            parent_v1,
+            name_v1.as_ptr(),
             flags_v1 | libc::O_CLOEXEC | libc::O_NOFOLLOW,
         )
     };
     owned_fd_v1(raw_v1, "open_stdio_fifo_v1")
+}
+
+fn freeze_descriptor_v1(file_v1: BorrowedFd<'_>) -> Result<(), ExplicitFdProcessErrorV1> {
+    let flags_v1 = fstat_v1(file_v1)?.st_flags;
+    // SAFETY: flags are written to only the live descriptor owned by the launcher.
+    if unsafe { libc::fchflags(file_v1.as_raw_fd(), flags_v1 | libc::UF_IMMUTABLE) } != 0 {
+        return Err(custody_error_v1("fchflags_stdio_v1"));
+    }
+    Ok(())
 }
 
 fn owned_fd_v1(
@@ -322,18 +330,22 @@ fn verify_fifo_binding_v1(
 ) -> Result<(), ExplicitFdProcessErrorV1> {
     let descriptor_stat_v1 = fstat_v1(descriptor_v1)?;
     let path_stat_v1 = lstat_v1(path_v1)?;
-    // SAFETY: geteuid has no preconditions and observes process credentials.
-    let effective_user_v1 = unsafe { libc::geteuid() };
     if !same_node_v1(&descriptor_stat_v1, &path_stat_v1)
-        || descriptor_stat_v1.st_mode & libc::S_IFMT != libc::S_IFIFO
-        || descriptor_stat_v1.st_mode & 0o777 != 0o600
-        || descriptor_stat_v1.st_uid != effective_user_v1
-        || descriptor_stat_v1.st_nlink != 1
+        || !is_private_fifo_v1(&descriptor_stat_v1)
         || descriptor_stat_v1.st_flags & libc::UF_IMMUTABLE == 0
     {
         return Err(invariant_error_v1("stdio_fifo_identity_drift_v1"));
     }
     Ok(())
+}
+
+fn is_private_fifo_v1(stat_v1: &libc::stat) -> bool {
+    // SAFETY: geteuid has no preconditions and observes process credentials.
+    let effective_user_v1 = unsafe { libc::geteuid() };
+    stat_v1.st_mode & libc::S_IFMT == libc::S_IFIFO
+        && stat_v1.st_mode & 0o777 == 0o600
+        && stat_v1.st_uid == effective_user_v1
+        && stat_v1.st_nlink == 1
 }
 
 fn same_node_v1(left_v1: &libc::stat, right_v1: &libc::stat) -> bool {
@@ -366,6 +378,24 @@ fn lstat_v1(path_v1: &CStr) -> Result<libc::stat, ExplicitFdProcessErrorV1> {
     Ok(unsafe { stat_v1.assume_init() })
 }
 
+fn stat_at_v1(parent_v1: i32, name_v1: &CStr) -> Result<libc::stat, ExplicitFdProcessErrorV1> {
+    let mut stat_v1 = MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: fstatat is rooted at the held directory and initializes stat on success.
+    if unsafe {
+        libc::fstatat(
+            parent_v1,
+            name_v1.as_ptr(),
+            stat_v1.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(custody_error_v1("fstatat_new_stdio_fifo_v1"));
+    }
+    // SAFETY: successful fstatat initialized the value.
+    Ok(unsafe { stat_v1.assume_init() })
+}
+
 fn invariant_error_v1(operation_v1: &'static str) -> ExplicitFdProcessErrorV1 {
     ExplicitFdProcessErrorV1::DarwinCustody {
         operation_v1,
@@ -375,10 +405,37 @@ fn invariant_error_v1(operation_v1: &'static str) -> ExplicitFdProcessErrorV1 {
 
 #[cfg(test)]
 mod tests {
-    use super::{open_fifo_v1, verify_fifo_binding_v1};
-    use std::ffi::CString;
-    use std::os::fd::AsFd;
+    use super::{open_fifo_v1, verify_fifo_binding_v1, DarwinStdioFifosV1};
+    use std::ffi::{CString, OsStr};
+    use std::os::fd::{AsFd, AsRawFd};
     use std::os::unix::ffi::OsStrExt;
+    use std::path::PathBuf;
+
+    #[test]
+    fn stdio_cleanup_preserves_foreign_entry_in_owned_directory_v1() -> std::io::Result<()> {
+        let fifos = DarwinStdioFifosV1::try_new_v1().expect("freeze stdio namespace");
+        let path = PathBuf::from(OsStr::from_bytes(fifos.directory_path_v1.to_bytes()));
+        let stdout = path.join("stdout");
+        let held = path.join("held-stdout");
+        for file in [
+            &fifos.directory_v1,
+            fifos.stdin_guard_v1.as_ref().expect("stdin FIFO"),
+            fifos.parent_stdout_v1.as_ref().expect("stdout FIFO"),
+            fifos.parent_stderr_v1.as_ref().expect("stderr FIFO"),
+        ] {
+            // SAFETY: the test mutates only the live fixture-owned descriptors.
+            assert_eq!(unsafe { libc::fchflags(file.as_raw_fd(), 0) }, 0);
+        }
+        std::fs::rename(&stdout, &held)?;
+        std::fs::write(&stdout, b"foreign output")?;
+        drop(fifos);
+        let bytes = std::fs::read(&stdout);
+        let held_exists = held.exists();
+        let cleanup = std::fs::remove_dir_all(&path);
+        assert_eq!(bytes?, b"foreign output");
+        assert!(held_exists);
+        cleanup
+    }
 
     #[test]
     fn fifo_path_must_resolve_to_the_open_parent_endpoint_v1() {

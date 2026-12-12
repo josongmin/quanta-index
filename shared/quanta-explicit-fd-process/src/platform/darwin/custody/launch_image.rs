@@ -1,5 +1,6 @@
 use super::custody_io::{copy_exact_bytes_v1, sync_descriptor_v1, verify_custody_sha256_v1};
 use super::path_identity_v1;
+use crate::platform::darwin::namespace_cleanup::cleanup_owned_namespace_v1;
 use crate::platform::darwin::{custody_error_v1, descriptor_identity_v1, DescriptorIdentityV1};
 use crate::ExplicitFdProcessErrorV1;
 use std::ffi::{CStr, CString};
@@ -84,11 +85,10 @@ impl DarwinEphemeralLaunchImageV1 {
 
 impl Drop for DarwinEphemeralLaunchImageV1 {
     fn drop(&mut self) {
-        cleanup_launch_image_v1(
+        cleanup_owned_namespace_v1(
             &self.directory_path_v1,
             self.directory_v1.as_fd(),
-            Some(self.file_v1.as_fd()),
-            true,
+            &[(c"executable", Some(self.file_v1.as_fd()))],
         );
     }
 }
@@ -97,7 +97,6 @@ struct LaunchImageBuildGuardV1 {
     directory_path_v1: CString,
     directory_v1: Option<OwnedFd>,
     file_v1: Option<OwnedFd>,
-    file_created_v1: bool,
     armed_v1: bool,
 }
 
@@ -107,7 +106,6 @@ impl LaunchImageBuildGuardV1 {
             directory_path_v1,
             directory_v1: None,
             file_v1: None,
-            file_created_v1: false,
             armed_v1: true,
         }
     }
@@ -123,7 +121,6 @@ impl LaunchImageBuildGuardV1 {
         size_v1: u64,
     ) -> Result<(), ExplicitFdProcessErrorV1> {
         self.file_v1 = Some(create_launch_file_v1(self.directory_descriptor_v1()?)?);
-        self.file_created_v1 = true;
         let file_v1 = self.file_descriptor_v1()?;
         copy_exact_bytes_v1(source_v1, file_v1, size_v1)?;
         sync_descriptor_v1(file_v1, "fsync_launch_image_bytes_v1")?;
@@ -197,15 +194,14 @@ impl Drop for LaunchImageBuildGuardV1 {
             return;
         }
         if let Some(directory_v1) = &self.directory_v1 {
-            cleanup_launch_image_v1(
+            cleanup_owned_namespace_v1(
                 &self.directory_path_v1,
                 directory_v1.as_fd(),
-                self.file_v1.as_ref().map(|file_v1| file_v1.as_fd()),
-                self.file_created_v1,
+                &[(
+                    c"executable",
+                    self.file_v1.as_ref().map(|file_v1| file_v1.as_fd()),
+                )],
             );
-        } else {
-            // SAFETY: path is the unique directory returned by mkdtemp.
-            unsafe { libc::rmdir(self.directory_path_v1.as_ptr()) };
         }
     }
 }
@@ -327,31 +323,6 @@ fn fstat_launch_v1(
     }
     // SAFETY: successful fstat initialized the value.
     Ok(unsafe { stat_v1.assume_init() })
-}
-
-fn cleanup_launch_image_v1(
-    directory_path_v1: &CStr,
-    directory_v1: BorrowedFd<'_>,
-    file_v1: Option<BorrowedFd<'_>>,
-    file_created_v1: bool,
-) {
-    // BEST-EFFORT: clear both flags even if a mutation set the forbidden file
-    // flag after validation; cleanup must not retain an unexecutable image.
-    // SAFETY: flags are cleared only on launcher-owned descriptors.
-    unsafe {
-        libc::fchflags(directory_v1.as_raw_fd(), 0);
-        if file_created_v1 {
-            if let Some(file_v1) = file_v1 {
-                libc::fchflags(file_v1.as_raw_fd(), 0);
-            }
-            libc::unlinkat(
-                directory_v1.as_raw_fd(),
-                LAUNCH_FILE_NAME_V1.as_ptr().cast(),
-                0,
-            );
-        }
-        libc::rmdir(directory_path_v1.as_ptr());
-    }
 }
 
 fn launch_error_v1(operation_v1: &'static str) -> ExplicitFdProcessErrorV1 {

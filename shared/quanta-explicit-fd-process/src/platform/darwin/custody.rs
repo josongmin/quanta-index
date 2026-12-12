@@ -1,6 +1,7 @@
 mod custody_io;
 mod launch_image;
 
+use super::namespace_cleanup::cleanup_owned_namespace_v1;
 use super::{custody_error_v1, descriptor_identity_v1, DescriptorIdentityV1};
 use crate::ExplicitFdProcessErrorV1;
 use custody_io::{copy_exact_bytes_v1, sync_descriptor_v1, verify_custody_sha256_v1};
@@ -99,12 +100,10 @@ impl Drop for DarwinImmutableCustodyV1 {
     fn drop(&mut self) {
         // BEST-EFFORT: immutable private custody is safe to retain if cleanup
         // fails during Drop; descriptors still close normally.
-        cleanup_custody_v1(
+        cleanup_owned_namespace_v1(
             &self.directory_path_v1,
             self.directory_v1.as_fd(),
-            Some(self.file_v1.as_fd()),
-            true,
-            true,
+            &[(c"image", Some(self.file_v1.as_fd()))],
         );
     }
 }
@@ -114,9 +113,6 @@ struct CustodyBuildGuardV1 {
     directory_path_v1: CString,
     directory_v1: Option<OwnedFd>,
     file_v1: Option<OwnedFd>,
-    file_created_v1: bool,
-    file_immutable_v1: bool,
-    directory_immutable_v1: bool,
     armed_v1: bool,
 }
 
@@ -126,9 +122,6 @@ impl CustodyBuildGuardV1 {
             directory_path_v1,
             directory_v1: None,
             file_v1: None,
-            file_created_v1: false,
-            file_immutable_v1: false,
-            directory_immutable_v1: false,
             armed_v1: true,
         }
     }
@@ -145,7 +138,6 @@ impl CustodyBuildGuardV1 {
         mode_v1: libc::mode_t,
     ) -> Result<(), ExplicitFdProcessErrorV1> {
         self.file_v1 = Some(create_custody_file_v1(self.directory_descriptor_v1()?)?);
-        self.file_created_v1 = true;
         let file_v1 = self.file_descriptor_v1()?;
         copy_exact_bytes_v1(source_v1, file_v1, size_v1)?;
         sync_descriptor_v1(file_v1, "fsync_custody_bytes_v1")?;
@@ -158,7 +150,6 @@ impl CustodyBuildGuardV1 {
         if unsafe { libc::fchflags(file_v1.as_raw_fd(), libc::UF_IMMUTABLE) } != 0 {
             return Err(custody_error_v1("fchflags_custody_file_v1"));
         }
-        self.file_immutable_v1 = true;
         sync_descriptor_v1(self.file_descriptor_v1()?, "fsync_custody_immutable_v1")
     }
 
@@ -190,7 +181,6 @@ impl CustodyBuildGuardV1 {
         if unsafe { libc::fchflags(directory_v1.as_raw_fd(), libc::UF_IMMUTABLE) } != 0 {
             return Err(custody_error_v1("fchflags_custody_directory_v1"));
         }
-        self.directory_immutable_v1 = true;
         let directory_v1 = self.directory_descriptor_v1()?;
         sync_descriptor_v1(directory_v1, "fsync_custody_directory_flags_v1")?;
         descriptor_identity_v1(directory_v1)
@@ -243,16 +233,14 @@ impl Drop for CustodyBuildGuardV1 {
         // BEST-EFFORT: construction failure must attempt to remove all private
         // custody residue without masking the authoritative construction error.
         if let Some(directory_v1) = &self.directory_v1 {
-            cleanup_custody_v1(
+            cleanup_owned_namespace_v1(
                 &self.directory_path_v1,
                 directory_v1.as_fd(),
-                self.file_v1.as_ref().map(|file_v1| file_v1.as_fd()),
-                self.file_created_v1 && self.file_immutable_v1,
-                self.directory_immutable_v1,
+                &[(
+                    c"image",
+                    self.file_v1.as_ref().map(|file_v1| file_v1.as_fd()),
+                )],
             );
-        } else {
-            // SAFETY: path is the unique directory returned by mkdtemp.
-            unsafe { libc::rmdir(self.directory_path_v1.as_ptr()) };
         }
     }
 }
@@ -368,33 +356,4 @@ fn path_identity_v1(path_v1: &CStr) -> Result<DescriptorIdentityV1, ExplicitFdPr
         regular_file_v1: stat_v1.st_mode & libc::S_IFMT == libc::S_IFREG,
         directory_v1: stat_v1.st_mode & libc::S_IFMT == libc::S_IFDIR,
     })
-}
-
-fn cleanup_custody_v1(
-    directory_path_v1: &CStr,
-    directory_v1: BorrowedFd<'_>,
-    file_v1: Option<BorrowedFd<'_>>,
-    file_immutable_v1: bool,
-    directory_immutable_v1: bool,
-) {
-    if directory_immutable_v1 {
-        // SAFETY: best-effort cleanup clears flags only on owned custody.
-        unsafe { libc::fchflags(directory_v1.as_raw_fd(), 0) };
-    }
-    if file_immutable_v1 {
-        if let Some(file_v1) = file_v1 {
-            // SAFETY: best-effort cleanup clears flags only on owned custody.
-            unsafe { libc::fchflags(file_v1.as_raw_fd(), 0) };
-        }
-    }
-    // SAFETY: unlinkat is rooted at the owned private directory.
-    unsafe {
-        libc::unlinkat(
-            directory_v1.as_raw_fd(),
-            CUSTODY_FILE_NAME_V1.as_ptr().cast(),
-            0,
-        )
-    };
-    // SAFETY: directory path is the unique mkdtemp result owned by custody.
-    unsafe { libc::rmdir(directory_path_v1.as_ptr()) };
 }

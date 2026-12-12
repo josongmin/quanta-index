@@ -10,6 +10,7 @@
 
 mod custody;
 mod fifo;
+mod namespace_cleanup;
 mod spawn;
 
 use crate::{ExplicitFdProcessErrorV1, ExplicitFdSpawnRequestV1, SpawnedProcessV1};
