@@ -638,6 +638,20 @@ impl NativeDispatcher {
                 .catalog
                 .read_published_source_seal_v1(operation, immutable_request, budget)
                 .map(NativeIndexResponse::PublishedSourceSealV1),
+            NativeIndexRequest::ReadPublishedSourceHistoryV1 {
+                operation,
+                immutable_request,
+            } => {
+                let (history, memory) = self.catalog.read_published_source_history_v1(
+                    operation,
+                    immutable_request,
+                    budget,
+                )?;
+                return Ok(reply_slot.finish_with_extra_memory(
+                    NativeIndexResponse::PublishedSourceHistoryV1(history),
+                    memory,
+                ));
+            }
             NativeIndexRequest::ReadProjection {
                 selection,
                 projection,

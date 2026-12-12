@@ -5392,6 +5392,15 @@ impl SqliteCatalog {
             return Err(IndexError::Conflict);
         }
         let next = &publication.next;
+        if approved
+            .and_then(|seal| seal.history.as_ref())
+            .is_some_and(|history| {
+                history.prior_profile != current.profile
+                    || history.published_profile != next.profile
+            })
+        {
+            return Err(IndexError::DigestConflict);
+        }
         if next.identity.workspace != current.identity.workspace
             || next.identity.epoch != current.identity.epoch
             || next.identity.sequence

@@ -147,6 +147,7 @@ fn publish_initial_sealed_source(
         first_publisher_sequence: observation.first_publisher_sequence,
         original_approval_artifact: "source-approval-fixture".into(),
         original_approval_digest: digest(229),
+        history: None,
     };
     let status = catalog
         .commit_prepared_source_with_seal_v1(

@@ -3,7 +3,7 @@
 
 use std::{
     fs::File,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use quanta_index_catalog::{
@@ -11,9 +11,11 @@ use quanta_index_catalog::{
     PrivateProductObservationCandidateV1, PrivateProductObservationV1, SqliteCatalog,
 };
 pub use quanta_index_catalog::{NativePreparedSourceSealRoleV1, NativePreparedSourceSealV1};
+use quanta_index_contract::native_protocol::NativeSourceHistoryEvidenceV1;
 use quanta_index_core::index::{
-    AttemptContext, AttemptRef, Digest, IndexError, ObjectRef, OperationStatus,
-    PreparedPublication, UpdateRequest, WorkBudget,
+    AttemptContext, AttemptRef, CatalogView, Digest, IndexError, IndexInstanceId, IndexProfile,
+    InstanceSpec, MemoryLease, ObjectRef, OperationStatus, PreparedPublication, UpdateRequest,
+    WorkBudget,
     ports::{
         CatalogPublicationPort, OperationInspectAccess, OperationJournalPort, WorkActionCursor,
     },
@@ -94,6 +96,7 @@ pub struct NativePreparedSourceApprovedSealV1 {
 ///         _catalog: &'a SqliteCatalog,
 ///         publication: PreparedPublication,
 ///         _approved: &NativePreparedSourceApprovedSealV1,
+///         _history: Option<quanta_index_contract::native_protocol::NativeSourceHistoryEvidenceV1>,
 ///         _actions: &mut dyn WorkActionCursor,
 ///         _budget: &mut WorkBudget,
 ///     ) -> Result<CommittedNativeSourceSealV1<'a>, IndexError> {
@@ -107,6 +110,7 @@ pub trait NativePreparedSourceSealCatalogV1: Send + Sync {
         catalog: &'a SqliteCatalog,
         publication: PreparedPublication,
         approved: &NativePreparedSourceApprovedSealV1,
+        history: Option<NativeSourceHistoryEvidenceV1>,
         actions: &mut dyn WorkActionCursor,
         budget: &mut WorkBudget,
     ) -> Result<CommittedNativeSourceSealV1<'a>, IndexError>;
@@ -120,6 +124,7 @@ impl NativePreparedSourceSealCatalogV1 for SqlitePreparedSourceSealCatalogV1 {
         catalog: &'a SqliteCatalog,
         publication: PreparedPublication,
         approved: &NativePreparedSourceApprovedSealV1,
+        history: Option<NativeSourceHistoryEvidenceV1>,
         actions: &mut dyn WorkActionCursor,
         budget: &mut WorkBudget,
     ) -> Result<CommittedNativeSourceSealV1<'a>, IndexError> {
@@ -145,6 +150,7 @@ impl NativePreparedSourceSealCatalogV1 for SqlitePreparedSourceSealCatalogV1 {
             first_publisher_sequence: approval.first_publisher_sequence,
             original_approval_artifact: approval.original_approval_artifact.clone(),
             original_approval_digest: approval.original_approval_digest,
+            history,
         };
         catalog.commit_prepared_source_with_seal_v1(publication, &approved, actions, budget)
     }
@@ -239,7 +245,8 @@ pub trait NativePreparedSourceAuthorityV1: Send + Sync {
 pub(crate) struct NativeSourcePrecommitInstallV1 {
     pub(crate) authority: Arc<dyn NativePreparedSourceAuthorityV1>,
     pub(crate) seal_catalog: Option<Arc<dyn NativePreparedSourceSealCatalogV1>>,
-    pub(crate) protected_text_authority: Option<Arc<dyn crate::native::NativeProtectedTextAuthorityV1>>,
+    pub(crate) protected_text_authority:
+        Option<Arc<dyn crate::native::NativeProtectedTextAuthorityV1>>,
     #[cfg(target_os = "linux")]
     pub(crate) approval_outbox: Option<Arc<quanta_index_catalog::PreparedProductApprovalOutboxV1>>,
 }
@@ -292,6 +299,12 @@ struct HeldPreparedSourceSealV1 {
     catalog: Arc<dyn NativePreparedSourceSealCatalogV1>,
     custody: NativePreparedSourceCustodyV1,
     approval: OnceLock<NativePreparedSourceApprovedSealV1>,
+    history: Mutex<Option<PreparedSourceHistoryV1>>,
+}
+
+struct PreparedSourceHistoryV1 {
+    evidence: Option<NativeSourceHistoryEvidenceV1>,
+    cut_memory: [Option<MemoryLease>; 2],
 }
 
 fn check_candidate(
@@ -539,6 +552,7 @@ impl SourcePrecommitPortV1 for NativeSourcePrecommitAdmissionV1 {
                 catalog: Arc::clone(catalog),
                 custody,
                 approval: OnceLock::new(),
+                history: Mutex::new(None),
             })
         } else {
             None
@@ -609,12 +623,24 @@ impl SourcePrecommitLeaseV1 for HeldPreparedSourceV1 {
         &self,
         candidate: &SourcePrecommitCandidateV1,
         request: &UpdateRequest,
+        prior: (&CatalogView, &IndexProfile),
+        published: (&CatalogView, &IndexProfile),
         context: &mut AttemptContext<'_>,
     ) -> Result<(), IndexError> {
         let catalog = self
             .catalog
             .as_ref()
             .ok_or(IndexError::SnapshotUnavailable)?;
+        if let Some(sealed) = &self.sealed {
+            if prior.0.identity != candidate.prior_view
+                || published.0.identity != candidate.next_view
+                || context.attempt != candidate.attempt
+            {
+                return Err(IndexError::FenceLost);
+            }
+            let history = prepare_source_history(request, prior, published, context)?;
+            *sealed.history.lock().map_err(|_| IndexError::FenceLost)? = Some(history);
+        }
         let (_observation, inputs) =
             prepare_product_observation(catalog, candidate, request, self.lease.as_ref(), context)?;
         require_same_product_inputs(*self.prepared_inputs.get_or_init(|| inputs), inputs)
@@ -730,16 +756,106 @@ impl SourcePrecommitLeaseV1 for HeldPreparedSourceV1 {
         };
         self.lease
             .recheck_publication_custody_v1(&sealed.custody, budget)?;
+        let PreparedSourceHistoryV1 {
+            evidence: history,
+            cut_memory: _cut_memory,
+        } = sealed
+            .history
+            .lock()
+            .map_err(|_| IndexError::FenceLost)?
+            .take()
+            .ok_or(IndexError::FenceLost)?;
         let committed = sealed.catalog.commit_source_with_seal_v1(
             catalog,
             publication,
             approved,
+            history,
             actions,
             budget,
         )?;
         let published = committed.require_exact_v1(catalog, expected)?;
         Ok(OperationStatus::Published(published))
     }
+}
+
+fn selected_history_instance(
+    profile: &IndexProfile,
+    instance: IndexInstanceId,
+) -> Result<&InstanceSpec, IndexError> {
+    profile
+        .instances
+        .iter()
+        .find(|spec| spec.instance == instance)
+        .ok_or(IndexError::DigestConflict)
+}
+
+fn prepare_source_history(
+    request: &UpdateRequest,
+    prior: (&CatalogView, &IndexProfile),
+    published: (&CatalogView, &IndexProfile),
+    context: &mut AttemptContext<'_>,
+) -> Result<PreparedSourceHistoryV1, IndexError> {
+    use quanta_index_search_plane::native_history::read_native_source_history_member_v1;
+
+    let bootstrap = request.kind.source_history_bootstrap_v1();
+    let advance = request.kind.history_generation_advance_v1();
+    let (instance, input, profile) = match (bootstrap, advance) {
+        (Some(history), None) => (history.instance, history.input, history.profile),
+        (None, Some(history)) => (history.instance, history.input, history.profile),
+        (None, None) => {
+            return Ok(PreparedSourceHistoryV1 {
+                evidence: None,
+                cut_memory: [None, None],
+            });
+        }
+        (Some(_), Some(_)) => return Err(IndexError::DigestConflict),
+    };
+    if published.0.profile != profile {
+        return Err(IndexError::DigestConflict);
+    }
+    let (predecessor, prior_memory) = if let Some(advance) = advance {
+        let prior_spec = selected_history_instance(prior.1, advance.prior_instance)?;
+        let (prior_member, _, memory) = read_native_source_history_member_v1(
+            prior.0.members,
+            prior_spec,
+            None,
+            context.objects,
+            context.maps,
+            context.budget,
+        )?;
+        if prior_member.cut != advance.expected {
+            return Err(IndexError::DigestConflict);
+        }
+        (Some(prior_member), memory)
+    } else {
+        (None, None)
+    };
+    let published_spec = selected_history_instance(published.1, instance)?;
+    let (published_member, generation_inputs, published_memory) =
+        read_native_source_history_member_v1(
+            published.0.members,
+            published_spec,
+            predecessor.as_ref().map(|prior| &prior.cut),
+            context.objects,
+            context.maps,
+            context.budget,
+        )?;
+    if published_member.source_input != input
+        || bootstrap.is_some_and(|history| history.next != published_member.cut)
+    {
+        return Err(IndexError::DigestConflict);
+    }
+    context.budget.checkpoint()?;
+    Ok(PreparedSourceHistoryV1 {
+        evidence: Some(NativeSourceHistoryEvidenceV1 {
+            prior_profile: prior.0.profile,
+            published_profile: published.0.profile,
+            predecessor,
+            published: published_member,
+            generation_inputs,
+        }),
+        cut_memory: [prior_memory, published_memory],
+    })
 }
 
 fn authorize_prepared_product(

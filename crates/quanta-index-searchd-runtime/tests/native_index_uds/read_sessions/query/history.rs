@@ -31,7 +31,7 @@ use quanta_index_ipc::{
 use quanta_index_sdk::{ConnectOptions, QuantaIndex};
 use quanta_index_search_plane::native_history::{
     NATIVE_HISTORY_FORMAT_V1, NATIVE_HISTORY_KIND_V1, NATIVE_HISTORY_SCHEMA_V1,
-    NativeHistoryBuildV1, native_history_policy_v1,
+    NativeHistoryBuildV1, native_history_policy_v1, read_native_source_history_member_v1,
 };
 use quanta_index_searchd_harness::history_fixture::HISTORY_LEDGER;
 
@@ -2240,6 +2240,36 @@ fn source_and_next_history_generation_round_trip(resync: bool) -> TestResult {
     let (request, published_view, next, expected_inputs, next_source, refused) = setup?;
     stopped?;
 
+    // Read the actual committed member through the same reader used before
+    // a sealed Source CAS. Release the exclusive object store before restart.
+    let captured = {
+        let objects = FileObjectStore::open(root.path().join("native-objects"))?;
+        let mut work = WorkBudget::with_request(work_limits(), budget());
+        let (member, inputs, _memory) = read_native_source_history_member_v1(
+            published_view.members,
+            &target,
+            Some(&full_cut),
+            &objects,
+            &objects,
+            &mut work,
+        )?;
+        assert_eq!(inputs, Some(expected_inputs));
+        let mut foreign_prior = full_cut.clone();
+        foreign_prior.snapshot_digest.0[0] ^= 1;
+        assert!(matches!(
+            read_native_source_history_member_v1(
+                published_view.members,
+                &target,
+                Some(&foreign_prior),
+                &objects,
+                &objects,
+                &mut work,
+            ),
+            Err(IndexError::DigestConflict)
+        ));
+        member
+    };
+
     let reopened = NativeServiceGuard::start(history_service(root.path(), &socket)?);
     let result = (|| -> TestResult {
         let client = NativeUdsClient::new(&socket);
@@ -2316,6 +2346,10 @@ fn source_and_next_history_generation_round_trip(resync: bool) -> TestResult {
         let mut session = sdk.reader().native()?.open([90; 32], &budget())?;
         let _profile = session.load_profile(&budget())?;
         let current = session.history_cut(&target, &budget())?;
+        assert_eq!(captured.instance, target.instance);
+        assert_eq!(captured.member, current.member);
+        assert_eq!(captured.source_input, current.source_input);
+        assert_eq!(captured.cut, current.cut);
         let NativeIndexResponse::HistoryGeneration(output) = client.request(
             NativeIndexRequest::ReadSession(NativeReadSessionRequest::ReadHistoryGeneration {
                 session: session.status().session,

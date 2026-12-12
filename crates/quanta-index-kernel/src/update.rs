@@ -161,6 +161,8 @@ pub trait SourcePrecommitLeaseV1: Send {
         &self,
         _candidate: &SourcePrecommitCandidateV1,
         _request: &UpdateRequest,
+        _prior: (&CatalogView, &IndexProfile),
+        _published: (&CatalogView, &IndexProfile),
         _context: &mut AttemptContext<'_>,
     ) -> Result<(), IndexError> {
         Ok(())
@@ -3861,7 +3863,13 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
                 return Err(IndexError::FenceLost);
             }
             context.budget.checkpoint()?;
-            lease.prepare(&candidate, &request, &mut context)?;
+            lease.prepare(
+                &candidate,
+                &request,
+                (base, &prior_profile),
+                (&publication.next, &profile),
+                &mut context,
+            )?;
             context.budget.checkpoint()?;
             lease.recheck(&candidate, &request, context.budget)?;
             context.budget.checkpoint()?;

@@ -87,6 +87,7 @@ fn prepare_source(
         first_publisher_sequence: observation.first_publisher_sequence,
         original_approval_artifact: format!("source-approval-{ordinal}"),
         original_approval_digest: digest_id(210 + ordinal),
+        history: None,
     };
     Ok((
         PreparedPublication {
@@ -763,6 +764,12 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
 #[test]
 fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_seal() -> TestResult
 {
+    use quanta_index_contract::{
+        AuxEpochV1, ManifestGeneration, RepoId, RevisionId,
+        index::{HistoryGenerationInputV1, HistorySourceCutV1},
+        native_protocol::NativeSourceHistoryMemberV1,
+    };
+
     let root = tempfile::tempdir()?;
     let (catalog, genesis) = setup(root.path())?;
     let legacy = operation(610, 110);
@@ -787,13 +794,48 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
         Duration::from_secs(30),
         &admission_budget(),
     )?;
-    let (full, full_seal) = prepare_source(
+    let (full, mut full_seal) = prepare_source(
         &catalog,
         &legacy_view,
         1,
         NativePreparedSourceSealRoleV1::InitialFull,
     )?;
     let full_view = full.next.clone();
+    let history_member = |generation: u64,
+                          marker: u8|
+     -> Result<NativeSourceHistoryMemberV1, Box<dyn std::error::Error>> {
+        Ok(NativeSourceHistoryMemberV1 {
+            instance: IndexInstanceId(id(marker)),
+            member: ObjectRef(digest_id(marker)),
+            source_input: ObjectRef(digest_id(marker + 1)),
+            cut: HistorySourceCutV1 {
+                generation: quanta_index_core::AuxiliaryGenerationKeyV1 {
+                    repo_id: RepoId::new("repo-a")?,
+                    revision_id: RevisionId::new(format!("rev-{generation}"))?,
+                    generation: ManifestGeneration::new(generation),
+                },
+                durable_epoch: AuxEpochV1::new(1),
+                snapshot_digest: digest_id(marker + 2),
+                replay_start: digest_id(marker + 3),
+            },
+        })
+    };
+    let original_history = history_member(1, 25)?;
+    full_seal.history = Some(NativeSourceHistoryEvidenceV1 {
+        prior_profile: legacy_view.profile,
+        published_profile: full_view.profile,
+        predecessor: None,
+        published: original_history.clone(),
+        generation_inputs: None,
+    });
+    check!(matches!(
+        catalog.read_published_source_history_v1(
+            full_seal.binding.attempt.operation,
+            full_seal.binding.immutable_request,
+            &mut protected_budget_v1(),
+        ),
+        Err(IndexError::Conflict)
+    ));
     let mut actions = VecActions(VecDeque::new());
     let full_published = catalog
         .commit_prepared_source_with_seal_v1(
@@ -885,12 +927,36 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
         full_view.identity
     );
 
-    let (changed, changed_seal) = prepare_source(
+    let (changed, mut changed_seal) = prepare_source(
         &catalog,
         &full_view,
         2,
         NativePreparedSourceSealRoleV1::Changed,
     )?;
+    changed_seal.history = Some(NativeSourceHistoryEvidenceV1 {
+        prior_profile: full_view.profile,
+        published_profile: changed.next.profile,
+        predecessor: Some(original_history),
+        published: history_member(2, 30)?,
+        generation_inputs: Some(HistoryGenerationInputV1 {
+            original: ObjectRef(digest_id(35)),
+            repo_commit_recency: None,
+            file_contributor: None,
+        }),
+    });
+    let mut foreign_history = changed_seal.clone();
+    if let Some(history) = &mut foreign_history.history {
+        history.prior_profile = ObjectRef(digest_id(240));
+    }
+    check!(matches!(
+        catalog.commit_prepared_source_with_seal_v1(
+            changed.clone(),
+            &foreign_history,
+            &mut actions,
+            &mut admission_budget(),
+        ),
+        Err(IndexError::DigestConflict)
+    ));
     let mut wrong_role = changed_seal.clone();
     wrong_role.binding.seal.role = NativePreparedSourceSealRoleV1::InitialFull;
     check!(matches!(
@@ -1045,6 +1111,32 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
                 ),
                 Err(IndexError::DigestConflict)
             );
+            let (readback, memory) = catalog.read_published_source_history_v1(
+                operation,
+                binding.immutable_request,
+                &mut protected_budget_v1(),
+            )?;
+            check_eq!(readback.binding, binding);
+            check_eq!(Some(&readback.history), approved.history.as_ref());
+            let full_identity_bytes = "repo-a".len() + "rev-1".len();
+            let expected_identity_bytes = match binding.seal.role {
+                NativePreparedSourceSealRoleV1::InitialFull => full_identity_bytes,
+                NativePreparedSourceSealRoleV1::Changed => {
+                    full_identity_bytes + "repo-a".len() + "rev-2".len()
+                }
+            };
+            check_eq!(
+                memory.as_ref().map(|lease| lease.bytes()),
+                Some(expected_identity_bytes as u64)
+            );
+            check!(matches!(
+                catalog.read_published_source_history_v1(
+                    operation,
+                    ObjectRef(digest_id(240)),
+                    &mut protected_budget_v1(),
+                ),
+                Err(IndexError::DigestConflict)
+            ));
         }
         check_eq!(
             catalog.read_published_source_seal_v1(
@@ -1054,6 +1146,14 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
             ),
             Err(IndexError::SnapshotUnavailable)
         );
+        check!(matches!(
+            catalog.read_published_source_history_v1(
+                legacy.key,
+                legacy.request,
+                &mut protected_budget_v1(),
+            ),
+            Err(IndexError::SnapshotUnavailable)
+        ));
         Ok(())
     };
 
@@ -1369,6 +1469,54 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
     let path = checkpoint_private_catalog(catalog)?;
     let mut reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
     check_terminal(&reopened)?;
+    let changed_metadata = reopened.published_view_metadata(
+        changed_seal.binding.attempt.operation,
+        &mut protected_budget_v1(),
+    )?;
+    let (later, later_seal) = prepare_source(
+        &reopened,
+        &changed_metadata,
+        3,
+        NativePreparedSourceSealRoleV1::Changed,
+    )?;
+    let later_sequence = later.next.identity.sequence;
+    reopened.commit_prepared_source_with_seal_v1(
+        later,
+        &later_seal,
+        &mut actions,
+        &mut admission_budget(),
+    )?;
+    reopened.advance_exact_history_floor(
+        changed_view.workspace,
+        changed_view.epoch,
+        later_sequence,
+        &mut admission_budget(),
+    )?;
+    reopened.retire_exact_history_page(
+        changed_view.workspace,
+        changed_view.epoch,
+        None,
+        8,
+        &mut admission_budget(),
+    )?;
+    {
+        let guard = reopened.lock()?;
+        check_eq!(
+            boot_record::load_publication(&guard, changed_view, &mut admission_budget()),
+            Err(IndexError::SnapshotUnavailable)
+        );
+    }
+    reopened.close_checked()?;
+    let mut reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+    check_terminal(&reopened)?;
+    check!(matches!(
+        reopened.read_published_source_history_v1(
+            later_seal.binding.attempt.operation,
+            later_seal.binding.immutable_request,
+            &mut protected_budget_v1(),
+        ),
+        Err(IndexError::SnapshotUnavailable)
+    ));
     reopened.close_checked()?;
     // An older reader may see the original legacy publications, but a sealed
     // root with its new table missing must never be opened as an old root.

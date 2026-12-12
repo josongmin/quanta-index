@@ -20,9 +20,10 @@ use quanta_index_contract::{
     AuxEpochV1, BatchPublishReceipt, HistoryDiffHunkUpsert, HistoryIngestBatch, ManifestGeneration,
     RepoId, RevisionId,
     index::{
-        Digest, GroupActivation, InputBinding, InputDomain, MAX_HISTORY_SOURCE_INPUT_BYTES_V1,
-        MapRoot, MemberBinding, ObjectRef, ViewRef,
+        Digest, GroupActivation, HistoryGenerationInputV1, InputBinding, InputDomain, InstanceSpec,
+        MAX_HISTORY_SOURCE_INPUT_BYTES_V1, MapRoot, MemberBinding, ObjectRef, ViewRef,
     },
+    native_protocol::NativeSourceHistoryMemberV1,
 };
 use quanta_index_core::{
     AuxiliaryRowFamilyV1, AuxiliaryRowV1, CoreError,
@@ -31,6 +32,7 @@ use quanta_index_core::{
         AttemptContext, IndexError, MapEdit, MapPage, MapPageEntry, MemoryLease, MemoryLifetime,
         QueryReadContext, RegisteredObject, StoredObject, WorkBudget, WorkUsage,
         decode_member_binding, member_map_key,
+        ports::{ImmutableObjectPort, PersistentMapPort},
     },
 };
 use quanta_index_ipc::{
@@ -524,19 +526,33 @@ impl NativeHistoryReadV1 {
 fn open_ticket_manifest(
     context: &mut QueryReadContext<'_>,
 ) -> Result<PreparedNativeHistoryV1, CoreError> {
-    validate_instance(context.instance)?;
-    let key = member_map_key(context.instance.instance);
-    let reference = context
-        .maps
-        .lookup_object(context.ticket.view.members, &key, context.budget)
-        .map_err(|error| history_work_error(context.budget, error))?
+    open_history_member_manifest(
+        context.ticket.view.members,
+        context.instance,
+        context.objects,
+        context.maps,
+        context.budget,
+    )
+}
+
+fn open_history_member_manifest(
+    members: MapRoot,
+    instance: &InstanceSpec,
+    objects: &dyn ImmutableObjectPort,
+    maps: &dyn PersistentMapPort,
+    budget: &mut WorkBudget,
+) -> Result<PreparedNativeHistoryV1, CoreError> {
+    validate_instance(instance)?;
+    let key = member_map_key(instance.instance);
+    let reference = maps
+        .lookup_object(members, &key, budget)
+        .map_err(|error| history_work_error(budget, error))?
         .ok_or_else(|| invalid("History member absent from selected view"))?;
-    let stored = context
-        .objects
-        .get(reference, context.budget)
-        .map_err(|error| history_work_error(context.budget, error))?;
-    let member = decode_member_binding(&stored.payload, context.budget)
-        .map_err(|error| history_work_error(context.budget, error))?;
+    let stored = objects
+        .get(reference, budget)
+        .map_err(|error| history_work_error(budget, error))?;
+    let member = decode_member_binding(&stored.payload, budget)
+        .map_err(|error| history_work_error(budget, error))?;
     if stored.registration.reference != reference
         || !stored.registration.children.iter().copied().eq([
             Some(member.artifact),
@@ -545,10 +561,10 @@ fn open_ticket_manifest(
         .into_iter()
         .flatten())
     {
-        return Err(invalid("History member differs from selected ticket"));
+        return Err(invalid("History member differs from selected view"));
     }
-    let prepared = load_manifest(member.artifact, context.objects, context.budget)?;
-    validate_member(&member, context.instance, &prepared.manifest)?;
+    let prepared = load_manifest(member.artifact, objects, budget)?;
+    validate_member(&member, instance, &prepared.manifest)?;
     Ok(prepared)
 }
 
@@ -567,6 +583,17 @@ pub fn read_native_history_cut_v1(
 > {
     let prepared =
         open_ticket_manifest(context).map_err(|error| index_error(error, context.budget))?;
+    Ok(into_native_history_cut(prepared))
+}
+
+fn into_native_history_cut(
+    prepared: PreparedNativeHistoryV1,
+) -> (
+    ObjectRef,
+    ObjectRef,
+    HistorySourceCutV1,
+    Option<MemoryLease>,
+) {
     let Manifest {
         repo,
         revision,
@@ -587,68 +614,112 @@ pub fn read_native_history_cut_v1(
         snapshot_digest: snapshot,
         replay_start: replay,
     };
-    Ok((
+    (
         prepared.artifact,
         source_input,
         cut,
         prepared._manifest_memory,
+    )
+}
+
+/// Bind the candidate cut and successor inputs to one verified History member.
+/// A successor's manifest must name the full cut of the authenticated predecessor.
+pub fn read_native_source_history_member_v1(
+    members: MapRoot,
+    instance: &InstanceSpec,
+    predecessor: Option<&HistorySourceCutV1>,
+    objects: &dyn ImmutableObjectPort,
+    maps: &dyn PersistentMapPort,
+    budget: &mut WorkBudget,
+) -> Result<
+    (
+        NativeSourceHistoryMemberV1,
+        Option<HistoryGenerationInputV1>,
+        Option<MemoryLease>,
+    ),
+    IndexError,
+> {
+    let prepared = open_history_member_manifest(members, instance, objects, maps, budget)
+        .map_err(|error| index_error(error, budget))?;
+    let generation_inputs = if let Some(predecessor) = predecessor {
+        let (inputs, observed) = read_history_successor_inputs(&prepared, objects, budget)
+            .map_err(|error| index_error(error, budget))?;
+        if observed != predecessor {
+            return Err(IndexError::DigestConflict);
+        }
+        Some(inputs)
+    } else {
+        None
+    };
+    let (member, source_input, cut, memory) = into_native_history_cut(prepared);
+    Ok((
+        NativeSourceHistoryMemberV1 {
+            instance: instance.instance,
+            member,
+            source_input,
+            cut,
+        },
+        generation_inputs,
+        memory,
     ))
 }
 
 /// Read the source closure published with the selected generation's member.
 pub fn read_native_history_generation_v1(
     context: &mut QueryReadContext<'_>,
-) -> Result<
-    (
-        ObjectRef,
-        ObjectRef,
-        quanta_index_contract::index::HistoryGenerationInputV1,
-        Digest,
-    ),
-    IndexError,
-> {
+) -> Result<(ObjectRef, ObjectRef, HistoryGenerationInputV1, Digest), IndexError> {
+    let mut prepared =
+        open_ticket_manifest(context).map_err(|error| index_error(error, context.budget))?;
+    let objects = context.objects;
+    let budget = &mut *context.budget;
     (|| {
-        let mut prepared = open_ticket_manifest(context)?;
         let member = prepared.artifact;
         let published_source_input = prepared.manifest.source_input;
         while prepared.manifest.format == NATIVE_RESTORE_HISTORY_MANIFEST {
             prepared = verify_manifest_source_step_v1(
                 &prepared.manifest,
-                &mut |reference, budget| context.objects.get(reference, budget),
-                context.budget,
+                &mut |reference, budget| objects.get(reference, budget),
+                budget,
             )?
             .ok_or_else(|| invalid("Native History restore source is absent"))?;
         }
-        if prepared.manifest.format != SUCCESSOR_HISTORY_MANIFEST {
-            return Err(CoreError::NotReady(
-                "History generation outputs were not published by a Source advance".into(),
-            ));
-        }
-        let reference = prepared.manifest.source_input;
-        let stored = context
-            .objects
-            .get(reference, context.budget)
-            .map_err(|error| history_work_error(context.budget, error))?;
-        let inputs = generation_input::decode_closure(reference, &stored, context.budget)?;
-        let predecessor = prepared
-            .manifest
-            .predecessor
-            .as_ref()
-            .ok_or_else(|| invalid("History successor predecessor is absent"))?;
+        let (inputs, predecessor) = read_history_successor_inputs(&prepared, objects, budget)?;
         let bytes = predecessor.generation.repo_id.as_str().len()
             + predecessor.generation.revision_id.as_str().len()
             + 128;
-        context
-            .budget
+        budget
             .charge(WorkUsage {
                 bytes: bytes as u64,
                 ..WorkUsage::default()
             })
-            .map_err(|error| history_work_error(context.budget, error))?;
+            .map_err(|error| history_work_error(budget, error))?;
         let predecessor_context = predecessor.input_context_v1().map_err(invalid)?;
         Ok((member, published_source_input, inputs, predecessor_context))
     })()
-    .map_err(|error| index_error(error, context.budget))
+    .map_err(|error| index_error(error, budget))
+}
+
+fn read_history_successor_inputs<'a>(
+    prepared: &'a PreparedNativeHistoryV1,
+    objects: &dyn ImmutableObjectPort,
+    budget: &mut WorkBudget,
+) -> Result<(HistoryGenerationInputV1, &'a HistorySourceCutV1), CoreError> {
+    if prepared.manifest.format != SUCCESSOR_HISTORY_MANIFEST {
+        return Err(CoreError::NotReady(
+            "History generation outputs were not published by a Source advance".into(),
+        ));
+    }
+    let reference = prepared.manifest.source_input;
+    let stored = objects
+        .get(reference, budget)
+        .map_err(|error| history_work_error(budget, error))?;
+    let inputs = generation_input::decode_closure(reference, &stored, budget)?;
+    let predecessor = prepared
+        .manifest
+        .predecessor
+        .as_ref()
+        .ok_or_else(|| invalid("History successor predecessor is absent"))?;
+    Ok((inputs, predecessor))
 }
 
 /// Check a generated immutable History artifact under the original attempt.

@@ -6,11 +6,15 @@ use std::sync::OnceLock;
 
 use quanta_index_contract::{
     index::MAX_NATIVE_PROTECTED_SNAPSHOT_BYTES_V1,
-    native_protocol::{NATIVE_DSL_RUNTIME_CATALOG_MAX_BYTES_V1, NativePublishedSourceSealV1},
+    native_protocol::{
+        NATIVE_DSL_RUNTIME_CATALOG_MAX_BYTES_V1, NativePublishedSourceHistoryV1,
+        NativePublishedSourceSealV1, NativeSourceHistoryEvidenceV1,
+    },
 };
 use quanta_index_core::index::{
-    CatalogView, Digest, IndexError, MemoryLifetime, ObjectRef, OperationKey, OperationStatus,
-    PreparedPublication, SourceOperationMode, WorkActionSet, WorkBudget, WorkUsage,
+    CatalogView, Digest, IndexError, MemoryLease, MemoryLifetime, ObjectRef, OperationKey,
+    OperationStatus, PreparedPublication, SourceOperationMode, WorkActionSet, WorkBudget,
+    WorkUsage,
 };
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
@@ -133,6 +137,7 @@ pub struct ApprovedPreparedSourceSealV1 {
     pub first_publisher_sequence: u64,
     pub original_approval_artifact: String,
     pub original_approval_digest: Digest,
+    pub history: Option<NativeSourceHistoryEvidenceV1>,
 }
 quanta_index_contract::native_serde_struct!(ApprovedPreparedSourceSealV1 {
     binding: NativeSourceSealCommitBindingV1,
@@ -143,7 +148,8 @@ quanta_index_contract::native_serde_struct!(ApprovedPreparedSourceSealV1 {
     first_materialized_at_ms: u64,
     first_publisher_sequence: u64,
     original_approval_artifact: String,
-    original_approval_digest: Digest
+    original_approval_digest: Digest,
+    history: Option<NativeSourceHistoryEvidenceV1> = optional_tail
 });
 
 impl ApprovedPreparedSourceSealV1 {
@@ -165,6 +171,13 @@ impl ApprovedPreparedSourceSealV1 {
                 self.original_approval_digest,
             ]
             .contains(&Digest([0; 32]))
+        {
+            return Err(IndexError::FenceLost);
+        }
+        if self
+            .history
+            .as_ref()
+            .is_some_and(|history| !history.is_valid_v1())
         {
             return Err(IndexError::FenceLost);
         }
@@ -213,6 +226,7 @@ impl ApprovedPreparedSourceSealV1 {
 struct StoredSeal {
     approved: ApprovedPreparedSourceSealV1,
     work_actions: WorkActionSet,
+    _decoded_memory: Option<MemoryLease>,
 }
 
 pub(super) fn schema_installed(connection: &Connection) -> Result<bool, IndexError> {
@@ -695,7 +709,7 @@ fn read(
     if !schema_installed(connection)? {
         return Err(IndexError::SnapshotUnavailable);
     }
-    let _memory = budget.reserve_memory(MAX_PAYLOAD as u64, MemoryLifetime::Temporary)?;
+    let _encoded_memory = budget.reserve_memory(MAX_PAYLOAD as u64, MemoryLifetime::Temporary)?;
     let stored: Option<(Option<Vec<u8>>, Option<[u8; 32]>)> = connection
         .query_row(
             "SELECT CASE WHEN typeof(payload)='blob' AND length(payload) BETWEEN 1 AND ?2
@@ -721,6 +735,10 @@ fn read(
     if checksum != digest(ROW_DOMAIN, &payload) {
         return Err(IndexError::DigestConflict);
     }
+    // Decoding can own strings while serde's scratch and the SQLite copy are
+    // both live. Keep the decoded grant with the row until its last consumer.
+    let decoded_memory =
+        budget.reserve_memory(2 * payload.len() as u64, MemoryLifetime::Temporary)?;
     let (approved, work_actions): (ApprovedPreparedSourceSealV1, WorkActionSet) = decode(&payload)?;
     approved
         .require_shape()
@@ -735,6 +753,10 @@ fn read(
         || binding.published_view != *view
         || binding.published_view != published.identity
         || binding.published_source != published.source
+        || approved
+            .history
+            .as_ref()
+            .is_some_and(|history| history.published_profile != published.profile)
         || matches!(row.immutable.source_mode, SourceOperationMode::Unchanged)
     {
         return Err(IndexError::DigestConflict);
@@ -742,6 +764,7 @@ fn read(
     Ok(StoredSeal {
         approved,
         work_actions,
+        _decoded_memory: decoded_memory,
     })
 }
 
@@ -792,17 +815,27 @@ pub(super) fn read_published(
     expected_request: ObjectRef,
     budget: &mut WorkBudget,
 ) -> Result<PublishedSourceSealReadback, IndexError> {
-    if row.immutable.request != expected_request {
-        return Err(IndexError::DigestConflict);
-    }
-    let stored = read(connection, row, budget)?;
-    verify_product_readback(connection, &stored, budget)?;
+    let stored = read_published_evidence(connection, row, expected_request, budget)?;
     Ok(PublishedSourceSealReadback {
         binding: stored.approved.binding,
         staged_snapshot: stored.approved.staged_snapshot,
         source_cut: stored.approved.input_context_digest,
         structural_root: stored.approved.structural_root,
     })
+}
+
+fn read_published_evidence(
+    connection: &Connection,
+    row: &OperationRow,
+    expected_request: ObjectRef,
+    budget: &mut WorkBudget,
+) -> Result<StoredSeal, IndexError> {
+    if row.immutable.request != expected_request {
+        return Err(IndexError::DigestConflict);
+    }
+    let stored = read(connection, row, budget)?;
+    verify_product_readback(connection, &stored, budget)?;
+    Ok(stored)
 }
 
 impl SqliteCatalog {
@@ -814,6 +847,52 @@ impl SqliteCatalog {
         immutable_request: ObjectRef,
         budget: &mut WorkBudget,
     ) -> Result<NativePublishedSourceSealV1, IndexError> {
+        let stored = self.published_source_evidence(operation, immutable_request, budget)?;
+        Ok(NativePublishedSourceSealV1 {
+            binding: stored.approved.binding,
+            input_context_digest: stored.approved.input_context_digest,
+            staged_snapshot: stored.approved.staged_snapshot,
+        })
+    }
+
+    /// Read retained History from the exact Source publication. The read owns
+    /// neither a query-view pin nor a reference to the original member roots.
+    pub fn read_published_source_history_v1(
+        &self,
+        operation: OperationKey,
+        immutable_request: ObjectRef,
+        budget: &mut WorkBudget,
+    ) -> Result<(NativePublishedSourceHistoryV1, Option<MemoryLease>), IndexError> {
+        let stored = self.published_source_evidence(operation, immutable_request, budget)?;
+        let history = stored
+            .approved
+            .history
+            .ok_or(IndexError::SnapshotUnavailable)?;
+        let identity_bytes = history
+            .predecessor
+            .iter()
+            .chain(std::iter::once(&history.published))
+            .map(|member| {
+                let generation = &member.cut.generation;
+                generation.repo_id.as_str().len() + generation.revision_id.as_str().len()
+            })
+            .sum::<usize>();
+        let retained = budget.reserve_memory(identity_bytes as u64, MemoryLifetime::Retained)?;
+        Ok((
+            NativePublishedSourceHistoryV1 {
+                binding: stored.approved.binding,
+                history,
+            },
+            retained,
+        ))
+    }
+
+    fn published_source_evidence(
+        &self,
+        operation: OperationKey,
+        immutable_request: ObjectRef,
+        budget: &mut WorkBudget,
+    ) -> Result<StoredSeal, IndexError> {
         budget.checkpoint()?;
         let mut guard = self.lock_native_budget(budget)?;
         let transaction = guard
@@ -823,16 +902,12 @@ impl SqliteCatalog {
             &transaction,
             operation,
             budget,
-            |row, budget| read_published(&transaction, row, immutable_request, budget),
+            |row, budget| read_published_evidence(&transaction, row, immutable_request, budget),
         )?;
         transaction.commit().map_err(|error| sql(&error))?;
         drop(guard);
         budget.checkpoint()?;
-        Ok(NativePublishedSourceSealV1 {
-            binding: observed.binding,
-            input_context_digest: observed.source_cut,
-            staged_snapshot: observed.staged_snapshot,
-        })
+        Ok(observed)
     }
 }
 

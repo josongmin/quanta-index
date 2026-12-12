@@ -65,11 +65,17 @@ pub(super) fn decoded_retained_limit() -> Result<u64, NativeUdsError> {
             )
         })
         .ok_or_else(|| NativeUdsError::Protocol("producer owner page memory overflow".into()))?;
+    // The Published History reply owns repo/revision strings for at most two
+    // cuts. Allow spare String capacity just as for retained query replies.
+    let history_identities = 4
+        * (quanta_index_contract::RepoId::MAX_UTF8_BYTES_V1
+            + quanta_index_contract::RevisionId::MAX_UTF8_BYTES_V1);
     u64::try_from(
         references
             .max(owner_rows)
             .max(projection_rows)
             .max(owner_page)
+            .max(history_identities)
             .max(MAX_PUBLICATION_ERROR_MESSAGE_BYTES),
     )
     .map_err(|_error| NativeUdsError::Protocol("publication reply memory overflow".into()))
@@ -105,8 +111,8 @@ pub(super) fn parser_temporary_limit() -> Result<u64, NativeUdsError> {
     // One canonical String map/enum identifier can remain live at each
     // recursive level. Every known identifier is <=32 bytes and is copied in
     // one Ciborium scratch chunk; a failure may additionally format one
-    // bounded Serde diagnostic. The free-text Error.message is separately
-    // precharged as retained output and uses deserialize_str, not String.
+    // bounded Serde diagnostic. Error messages and History repo/revision
+    // strings have separate retained output charges.
     let bytes = MAX_PUBLICATION_CBOR_DEPTH
         .checked_add(1)
         .and_then(|levels| levels.checked_mul(MAX_PUBLICATION_IDENTIFIER_BYTES))
@@ -207,7 +213,7 @@ pub(super) fn prepare(bytes: &[u8], mode: ReplyMode) -> Result<PreparedReply<'_>
         structural_chunk_id_bytes: 0,
         read_decoded_bytes: read_size(std::mem::size_of::<NativeIndexResponseEnvelope>())?,
     };
-    scan.item(0, None)?;
+    scan.item(0, None, false)?;
     if scan.offset != bytes.len() {
         return Err(NativeUdsError::Protocol(
             "Native publication reply has trailing CBOR".into(),
@@ -345,7 +351,12 @@ impl<'a> CborScan<'a> {
         Ok(key)
     }
 
-    fn item(&mut self, depth: usize, field: Option<&str>) -> Result<(), NativeUdsError> {
+    fn item(
+        &mut self,
+        depth: usize,
+        field: Option<&str>,
+        in_published_history: bool,
+    ) -> Result<(), NativeUdsError> {
         if depth > MAX_PUBLICATION_CBOR_DEPTH {
             return Err(NativeUdsError::Protocol(
                 "Native publication CBOR nesting exceeds contract".into(),
@@ -354,6 +365,9 @@ impl<'a> CborScan<'a> {
         let header = self.byte()?;
         let major = header >> 5;
         let value = self.argument(header & 0x1f)?;
+        // The response envelope's payload is a map with the variant as its key.
+        let in_published_history =
+            in_published_history || (depth == 2 && field == Some("PublishedSourceHistoryV1"));
         match major {
             0 | 1 => Ok(()),
             2 if self.allow_stub && field == Some("replacement") => {
@@ -365,6 +379,8 @@ impl<'a> CborScan<'a> {
                 "Native publication CBOR byte strings are outside the canonical wire".into(),
             )),
             3 => {
+                let history_identity =
+                    in_published_history && matches!(field, Some("repo_id" | "revision_id"));
                 let read_text = self.allow_read
                     && matches!(
                         field,
@@ -389,16 +405,12 @@ impl<'a> CborScan<'a> {
                         && (field == Some("message") || field.is_some_and(graph_text_field));
                 let limit = if field == Some("message") {
                     MAX_PUBLICATION_ERROR_MESSAGE_BYTES
-                } else if self.allow_read
+                } else if (self.allow_read || history_identity) && field == Some("revision_id") {
+                    quanta_index_contract::RevisionId::MAX_UTF8_BYTES_V1
+                } else if (self.allow_read || history_identity)
                     && matches!(
                         field,
-                        Some(
-                            "repo_id"
-                                | "revision_id"
-                                | "repository"
-                                | "repositories"
-                                | "source_repo_id"
-                        )
+                        Some("repo_id" | "repository" | "repositories" | "source_repo_id")
                     )
                 {
                     quanta_index_contract::RepoId::MAX_UTF8_BYTES_V1
@@ -436,7 +448,11 @@ impl<'a> CborScan<'a> {
                     self.charge_read(value.max(8), 1)?;
                 }
                 let text = self.take(value)?;
-                if field != Some("message") && field != Some("language") && !read_text {
+                if field != Some("message")
+                    && field != Some("language")
+                    && !read_text
+                    && !history_identity
+                {
                     let identifier = std::str::from_utf8(text).map_err(|_error| {
                         NativeUdsError::Protocol("invalid CBOR identifier UTF-8".into())
                     })?;
@@ -481,6 +497,7 @@ impl<'a> CborScan<'a> {
                         } else {
                             None
                         },
+                        in_published_history,
                     )?;
                 }
                 Ok(())
@@ -501,7 +518,7 @@ impl<'a> CborScan<'a> {
                     .ok_or_else(|| NativeUdsError::Protocol("CBOR depth overflow".into()))?;
                 for _entry in 0..value {
                     let key = self.map_key()?;
-                    self.item(next, Some(key))?;
+                    self.item(next, Some(key), in_published_history)?;
                 }
                 Ok(())
             }
@@ -883,6 +900,12 @@ fn known_identifier(value: &str) -> bool {
             | "PublishedViewMetadata"
             | "OperationRequestIdentityV1"
             | "PublishedSourceSealV1"
+            | "PublishedSourceHistoryV1"
+            | "prior_profile"
+            | "published_profile"
+            | "predecessor"
+            | "published"
+            | "generation_inputs"
             | "role"
             | "prepared_claim_digest"
             | "staged_snapshot"
@@ -1118,6 +1141,7 @@ enum PublicationVariant {
     PublishedViewMetadata,
     OperationRequestIdentityV1,
     PublishedSourceSealV1,
+    PublishedSourceHistoryV1,
     RootScopedView,
     CandidateInstallationV1,
     Graph,
@@ -1163,6 +1187,7 @@ const PUBLICATION_VARIANTS: &[&str] = &[
     "PublishedViewMetadata",
     "OperationRequestIdentityV1",
     "PublishedSourceSealV1",
+    "PublishedSourceHistoryV1",
     "RootScopedView",
     "CandidateInstallationV1",
     "Graph",
@@ -1222,6 +1247,7 @@ impl<'de> serde::Deserialize<'de> for PublicationVariant {
                     }
                     "RootScopedView" => Ok(PublicationVariant::RootScopedView),
                     "PublishedSourceSealV1" => Ok(PublicationVariant::PublishedSourceSealV1),
+                    "PublishedSourceHistoryV1" => Ok(PublicationVariant::PublishedSourceHistoryV1),
                     "CandidateInstallationV1" => Ok(PublicationVariant::CandidateInstallationV1),
                     "Graph" => Ok(PublicationVariant::Graph),
                     "Status" => Ok(PublicationVariant::Status),
@@ -1339,6 +1365,9 @@ impl<'de> serde::Deserialize<'de> for PublicationPayload {
                     ),
                     PublicationVariant::PublishedSourceSealV1 => NativeIndexResponse::PublishedSourceSealV1(
                         variant.newtype_variant::<quanta_index_contract::native_protocol::NativePublishedSourceSealV1>()?,
+                    ),
+                    PublicationVariant::PublishedSourceHistoryV1 => NativeIndexResponse::PublishedSourceHistoryV1(
+                        variant.newtype_variant::<quanta_index_contract::native_protocol::NativePublishedSourceHistoryV1>()?,
                     ),
                     PublicationVariant::RootScopedView => NativeIndexResponse::RootScopedView(
                         variant.newtype_variant::<quanta_index_contract::native_protocol::NativeRootScopedViewV1>()?,
@@ -1607,16 +1636,50 @@ mod tests {
     #[test]
     fn admitted_operation_identity_decodes_every_source_mode()
     -> Result<(), Box<dyn std::error::Error>> {
+        use std::collections::BTreeMap;
+
         use quanta_index_contract::index::{
-            AttemptId, AttemptRef, ImmutableOperation, OperationReply, SourceCut,
-            SourceOperationMode,
+            AttemptId, AttemptRef, AuxiliaryGenerationKeyV1, HistoryGenerationAdvanceV1,
+            HistoryGenerationInputV1, HistorySourceCutV1, HistoryTransition, ImmutableOperation,
+            IndexInstanceId, OperationReply, SourceCut, SourceHistoryBootstrapV1,
+            SourceHistoryTransitionV1, SourceOperationMode, SourceTransition, UpdateKind,
+            UpdateRequest,
         };
         use quanta_index_contract::native_protocol::{
             NativeIndexRequest, NativePreparedSourceSealRoleV1, NativePreparedSourceSealV1,
-            NativePublishedSourceSealV1, NativeSourceSealCommitBindingV1,
+            NativePublishedSourceHistoryV1, NativePublishedSourceSealV1,
+            NativeSourceHistoryEvidenceV1, NativeSourceHistoryMemberV1,
+            NativeSourceSealCommitBindingV1,
         };
+        use quanta_index_contract::{RepoId, RevisionId};
 
         let key = operation();
+        for (field, limit) in [
+            ("repo_id", RepoId::MAX_UTF8_BYTES_V1),
+            ("revision_id", RevisionId::MAX_UTF8_BYTES_V1),
+        ] {
+            for (variant, length, expected) in [
+                (
+                    "PublishedSourceHistoryV1",
+                    limit + 1,
+                    "Native publication text exceeds its typed bound",
+                ),
+                (
+                    "PublishedSourceSealV1",
+                    12,
+                    "unknown Native publication CBOR identifier",
+                ),
+            ] {
+                let sample = BTreeMap::from([(
+                    "payload",
+                    BTreeMap::from([(variant, BTreeMap::from([(field, "r".repeat(length))]))]),
+                )]);
+                let mut bytes = Vec::new();
+                ciborium::ser::into_writer(&sample, &mut bytes)?;
+                assert!(matches!(prepare(&bytes, ReplyMode::Publication),
+                    Err(NativeUdsError::Protocol(message)) if message == expected));
+            }
+        }
         for source_mode in [
             SourceOperationMode::Unchanged,
             SourceOperationMode::Advance,
@@ -1702,6 +1765,164 @@ mod tests {
                     immutable_request: ObjectRef(Digest([17; 32])),
                 },
                 &reply.payload,
+            ));
+
+            let history_member = |generation, marker| -> Result<_, Box<dyn std::error::Error>> {
+                Ok(NativeSourceHistoryMemberV1 {
+                    instance: IndexInstanceId([marker; 16]),
+                    member: ObjectRef(Digest([marker; 32])),
+                    source_input: ObjectRef(Digest([marker + 1; 32])),
+                    cut: HistorySourceCutV1 {
+                        generation: AuxiliaryGenerationKeyV1 {
+                            repo_id: RepoId::new("r".repeat(RepoId::MAX_UTF8_BYTES_V1))?,
+                            revision_id: RevisionId::new(format!(
+                                "{generation:0width$}",
+                                width = RevisionId::MAX_UTF8_BYTES_V1
+                            ))?,
+                            generation: quanta_index_contract::ManifestGeneration::new(generation),
+                        },
+                        durable_epoch: quanta_index_contract::AuxEpochV1::new(1),
+                        snapshot_digest: Digest([marker + 2; 32]),
+                        replay_start: Digest([marker + 3; 32]),
+                    },
+                })
+            };
+            let (predecessor, generation_inputs) = match role {
+                NativePreparedSourceSealRoleV1::InitialFull => (None, None),
+                NativePreparedSourceSealRoleV1::Changed => (
+                    Some(history_member(1, 20)?),
+                    Some(HistoryGenerationInputV1 {
+                        original: ObjectRef(Digest([24; 32])),
+                        repo_commit_recency: None,
+                        file_contributor: None,
+                    }),
+                ),
+            };
+            let history = NativePublishedSourceHistoryV1 {
+                binding: published.binding,
+                history: NativeSourceHistoryEvidenceV1 {
+                    prior_profile: ObjectRef(Digest([25; 32])),
+                    published_profile: ObjectRef(Digest([26; 32])),
+                    predecessor,
+                    published: history_member(2, 27)?,
+                    generation_inputs,
+                },
+            };
+            let history_request = NativeIndexRequest::ReadPublishedSourceHistoryV1 {
+                operation: key,
+                immutable_request,
+            };
+            let expected = NativeIndexResponse::PublishedSourceHistoryV1(history.clone());
+            let bytes = encoded(expected.clone())?;
+            let decoded = prepare(&bytes, ReplyMode::Publication)?.decode()?;
+            assert_eq!(decoded.payload, expected);
+            assert!(super::super::publication_response_matches_request(
+                &history_request,
+                &decoded.payload
+            ));
+            let source = SourceTransition {
+                expected_source: empty,
+                owners: OwnerMutationSet {
+                    root: MapRoot(None),
+                    count: 0,
+                    digest: Digest([36; 32]),
+                },
+                events: Vec::new(),
+            };
+            let observed = &history.history.published;
+            let profile = history.history.published_profile;
+            let kind = if let Some(predecessor) = &history.history.predecessor {
+                UpdateKind::SourceHistoryAdvance(Box::new(SourceHistoryTransitionV1 {
+                    source,
+                    history: HistoryGenerationAdvanceV1 {
+                        prior_instance: predecessor.instance,
+                        expected: predecessor.cut.clone(),
+                        instance: observed.instance,
+                        input: observed.source_input,
+                        profile,
+                    },
+                }))
+            } else {
+                UpdateKind::SourceHistoryBootstrap(Box::new(SourceHistoryBootstrapV1 {
+                    source,
+                    history: HistoryTransition {
+                        instance: observed.instance,
+                        expected: None,
+                        next: observed.cut.clone(),
+                        input: observed.source_input,
+                        profile,
+                    },
+                }))
+            };
+            let original_request = UpdateRequest {
+                operation: key,
+                expected_view: prior_view,
+                kind,
+            };
+            let prior_profile = history.history.prior_profile;
+            assert!(history.matches_original_source_request_v1(
+                &original_request,
+                published.binding,
+                prior_profile,
+                generation_inputs,
+            ));
+            assert!(!history.matches_original_source_request_v1(
+                &original_request,
+                NativeSourceSealCommitBindingV1 {
+                    prepared_claim_digest: Digest([37; 32]),
+                    ..published.binding
+                },
+                prior_profile,
+                generation_inputs,
+            ));
+            assert!(!history.matches_original_source_request_v1(
+                &original_request,
+                published.binding,
+                ObjectRef(Digest([38; 32])),
+                generation_inputs,
+            ));
+            let mut foreign_history = history.clone();
+            foreign_history.history.published.source_input = ObjectRef(Digest([39; 32]));
+            assert!(!foreign_history.matches_original_source_request_v1(
+                &original_request,
+                published.binding,
+                prior_profile,
+                generation_inputs,
+            ));
+            if let Some(mut foreign_inputs) = generation_inputs {
+                let mut foreign_repo = history.clone();
+                foreign_repo.history.published.cut.generation.repo_id = RepoId::new("foreign")?;
+                let mut generation_gap = history.clone();
+                generation_gap.history.published.cut.generation.generation =
+                    quanta_index_contract::ManifestGeneration::new(3);
+                let mut wrong_epoch = history.clone();
+                wrong_epoch.history.published.cut.durable_epoch =
+                    quanta_index_contract::AuxEpochV1::new(2);
+                for invalid in [foreign_repo, generation_gap, wrong_epoch] {
+                    assert!(!super::super::publication_response_matches_request(
+                        &history_request,
+                        &NativeIndexResponse::PublishedSourceHistoryV1(invalid),
+                    ));
+                }
+                foreign_inputs.original = ObjectRef(Digest([40; 32]));
+                assert!(!history.matches_original_source_request_v1(
+                    &original_request,
+                    published.binding,
+                    prior_profile,
+                    Some(foreign_inputs),
+                ));
+            }
+            let unbound =
+                NativeIndexResponse::PublishedSourceHistoryV1(NativePublishedSourceHistoryV1 {
+                    binding: NativeSourceSealCommitBindingV1 {
+                        immutable_request: ObjectRef(Digest([35; 32])),
+                        ..history.binding
+                    },
+                    ..history
+                });
+            assert!(!super::super::publication_response_matches_request(
+                &history_request,
+                &unbound
             ));
 
             let attempt = published.binding.attempt;

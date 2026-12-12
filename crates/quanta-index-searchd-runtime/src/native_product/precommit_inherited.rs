@@ -69,6 +69,7 @@ const IO_POLL: Duration = Duration::from_millis(100);
 struct Channel {
     stream: Option<UnixStream>,
     next_sequence: u64,
+    last_lease_id: u64,
 }
 
 impl Channel {
@@ -164,7 +165,7 @@ pub trait NativePreparedSourceCustodyAuthorityV2: Send + Sync {
     ) -> Result<(
         quanta_index_contract::source_observation_manifest_v1::VerifiedSourceObservationManifestV1,
         quanta_index_core::index::MemoryLease,
-    ), IndexError> {
+    ), IndexError>{
         Err(IndexError::SnapshotUnavailable)
     }
 
@@ -175,7 +176,7 @@ pub trait NativePreparedSourceCustodyAuthorityV2: Send + Sync {
     ) -> Result<(
         quanta_index_contract::source_observation_manifest_v1::VerifiedSourceObservationManifestV1,
         quanta_index_core::index::MemoryLease,
-    ), IndexError> {
+    ), IndexError>{
         Err(IndexError::SnapshotUnavailable)
     }
 }
@@ -217,7 +218,7 @@ impl crate::native::NativeProtectedTextAuthorityV1 for InstalledProtectedTextAut
     ) -> Result<(
         quanta_index_contract::source_observation_manifest_v1::VerifiedSourceObservationManifestV1,
         quanta_index_core::index::MemoryLease,
-    ), IndexError> {
+    ), IndexError>{
         self.original.authorize_protected_text_v2(
             NativeInstalledProtectedTextReadV2 {
                 config_digest: self.config_digest,
@@ -239,7 +240,7 @@ impl crate::native::NativeProtectedTextAuthorityV1 for InstalledProtectedTextAut
     ) -> Result<(
         quanta_index_contract::source_observation_manifest_v1::VerifiedSourceObservationManifestV1,
         quanta_index_core::index::MemoryLease,
-    ), IndexError> {
+    ), IndexError>{
         self.original.authorize_protected_structural_v2(
             NativeInstalledProtectedStructuralReadV2 {
                 config_digest: self.config_digest,
@@ -380,6 +381,7 @@ impl InheritedPreparedSourceAuthorityV1 {
                 channel: Mutex::new(Channel {
                     stream: Some(stream),
                     next_sequence: 1,
+                    last_lease_id: 0,
                 }),
                 leased: AtomicBool::new(false),
                 protocol,
@@ -413,10 +415,6 @@ impl NativePreparedSourceAuthorityV1 for InheritedPreparedSourceAuthorityV1 {
             .exchange(ACQUIRE, 0, payload, Some(budget), None)?;
         if reply.kind == REFUSED {
             return Err(refusal(&reply).inspect_err(|_| self.peer.close())?);
-        }
-        if reply.kind != ACQUIRE || reply.lease_id == 0 {
-            self.peer.close();
-            return Err(IndexError::FenceLost);
         }
         let binding = identity_from_wire(reply.payload).inspect_err(|_| self.peer.close())?;
         if binding.candidate != *candidate {
@@ -859,10 +857,17 @@ impl Peer {
             }
             let reply_kind = reply_kind.as_u64().ok_or(IndexError::FenceLost)?;
             let reply_id = reply_id.as_u64().ok_or(IndexError::FenceLost)?;
-            if kind != ACQUIRE && reply_id != lease_id {
-                return Err(IndexError::FenceLost);
-            }
-            if kind == ACQUIRE && reply_kind == REFUSED && reply_id != 0 {
+            if kind == ACQUIRE {
+                // The producer issues monotonically increasing IDs on each
+                // stream. A new sequence cannot make an old lease ID valid.
+                match reply_kind {
+                    ACQUIRE if reply_id > channel.last_lease_id => {
+                        channel.last_lease_id = reply_id;
+                    }
+                    REFUSED if reply_id == 0 => {}
+                    _ => return Err(IndexError::FenceLost),
+                }
+            } else if reply_id != lease_id {
                 return Err(IndexError::FenceLost);
             }
             if kind == RELEASE && (reply_kind != RELEASE || !payload.is_null()) {
@@ -2308,6 +2313,58 @@ mod tests {
             authority.peer.exchange(ACQUIRE, 0, Value::Null, None, None),
             Err(IndexError::SnapshotUnavailable)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn inherited_v1_rejects_reissued_or_regressed_lease_id()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for invalid_id in [17, 16] {
+            let (local, mut remote) = UnixStream::pair()?;
+            remote.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let authority = InheritedPreparedSourceAuthorityV1::new(local)?;
+            let worker = thread::spawn(move || -> std::io::Result<()> {
+                for (seq, kind, request_id, response_id) in [
+                    (1, ACQUIRE, 0, 17),
+                    (2, RELEASE, 17, 17),
+                    (3, ACQUIRE, 0, invalid_id),
+                ] {
+                    assert_eq!(
+                        read_request(&mut remote)?,
+                        [
+                            json!(1),
+                            json!(seq),
+                            json!(kind),
+                            json!(request_id),
+                            Value::Null
+                        ]
+                    );
+                    let bytes = serde_json::to_vec(&json!([1, seq, kind, response_id, null]))
+                        .map_err(std::io::Error::other)?;
+                    reply(&bytes, &mut remote)?;
+                }
+                assert_eq!(remote.read(&mut [0; 1])?, 0);
+                Ok(())
+            });
+            let first = authority
+                .peer
+                .exchange(ACQUIRE, 0, Value::Null, None, None)?;
+            assert_eq!(first.lease_id, 17);
+            authority
+                .peer
+                .exchange(RELEASE, first.lease_id, Value::Null, None, None)?;
+            assert!(matches!(
+                authority.peer.exchange(ACQUIRE, 0, Value::Null, None, None),
+                Err(IndexError::FenceLost)
+            ));
+            assert!(matches!(
+                authority.peer.exchange(ACQUIRE, 0, Value::Null, None, None),
+                Err(IndexError::SnapshotUnavailable)
+            ));
+            worker
+                .join()
+                .map_err(|_| std::io::Error::other("peer worker panicked"))??;
+        }
         Ok(())
     }
 
