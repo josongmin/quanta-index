@@ -4,7 +4,9 @@
 
 ## 현재 인계점
 
-실행은 **빌드와 검증 관리**가 맡는다. 기존 W1 vendor 입장 뒤 W2의 ANN4K → macOS Product4K Off가 이어진다. 현행 multipart와 Linux release는 각 입력에 결속한다. 현행 잔여와 중앙 종단은 한 곳에서 갱신한다. [07 잔여 계획](../dec-8-index-closeout/REMAINING.md#semantic-validation) · [07 증거 원장](../dec-8-index-closeout/EVIDENCE.md#semantic-exacts)
+**완료.** 중앙에서 Lance W1 3/3, ANN 진단 2/2, 현행 multipart 정산 4/4를 확인했다. [07 증거 원장](../dec-8-index-closeout/EVIDENCE.md#semantic-exacts)
+
+**잔여.** 빌드와 검증 관리가 macOS quiet-host 확보 뒤 같은 W2 후보에서 ANN4K → Product4K Off를 실행한다. Linux 회귀와 승인 ELF·XFS를 사용하는 제품 검증은 각각의 기존 요청을 따른다. [07 잔여 계획](../dec-8-index-closeout/REMAINING.md#semantic-validation)
 
 ## 착수 순서
 
