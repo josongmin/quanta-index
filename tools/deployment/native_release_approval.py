@@ -396,33 +396,33 @@ def approve_selected_install(
             target = launcher._selection_path(target)
         # The installed cohort authorizes the retirement verifier and signature.
         rotation_scope = _installed_rotation_lock() if retirement else nullcontext(lambda: None)
-        with rotation_scope as require_rotation_lock:
-
-            def require_installed_binding() -> None:
-                installed_message, _ = _installed_signing_binding_locked(
-                    selection, expected, policy_sha, selection_path=selection_path
+        with rotation_scope as require_rotation_lock, ExitStack() as installed_files:
+            if retirement:
+                installed_message, key, require_installed_inputs = installed_files.enter_context(
+                    _hold_installed_signing_binding(
+                        selection, expected, policy_sha, selection_path=selection_path
+                    )
                 )
                 if message != installed_message:
                     raise ValueError(
                         "Native release approval differs from the selected installation"
                     )
-                require_rotation_lock()
-
-            if retirement:
-                require_installed_binding()
             require_request_inputs()
+            if retirement:
+                require_installed_inputs()
+                require_rotation_lock()
             require_deployment_lock()
             launcher._verify_bootstrap_locked(selection, lock_fd)
             verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
             if retirement:
-                require_installed_binding()
+                require_installed_inputs()
+                require_rotation_lock()
 
             def verify_receipt(receipt) -> None:
-                _verify_installed_approval_locked(
-                    receipt, selection, expected, policy_sha, selection_path=selection_path
-                )
+                _verify_approval_signature(receipt, installed_message, key)
                 verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
                 require_request_inputs()
+                require_installed_inputs()
                 require_rotation_lock()
                 require_deployment_lock()
 
@@ -482,6 +482,8 @@ def approve_selected_install(
                     return finish_durable_receipt(receipt)
 
             require_request_inputs()
+            if retirement:
+                require_installed_inputs()
             require_rotation_lock()
             require_deployment_lock()
             signature_hex = sign(message).hex()
@@ -535,15 +537,25 @@ def _open_installed_file(path: Path):
         yield stream, info
 
 
-def _installed_bytes(path: Path, limit: int) -> bytes:
+@contextmanager
+def _hold_installed_bytes(path: Path, limit: int) -> Iterator[tuple[bytes, Callable[[], None]]]:
     with _open_installed_file(path) as (stream, info):
         if not 0 < info.st_size <= limit:
             raise ValueError("Native release approval installed file size differs")
         data = stream.read(limit + 1)
         if len(data) != info.st_size:
             raise ValueError("Native release approval installed file changed")
-        _require_open_file_current(path, stream.fileno(), info)
-        return data
+
+        def require_current() -> None:
+            _require_open_file_current(
+                path,
+                stream.fileno(),
+                info,
+                diagnostic=f"Native release approval installed file changed: {path}",
+            )
+
+        require_current()
+        yield data, require_current
 
 
 def _open_file_version(info: os.stat_result) -> tuple[int, ...]:
@@ -625,16 +637,18 @@ def verify_installed_approval(
     receipt, selection, selection_sha256, policy_sha256, *, selection_path=None
 ):
     """Compare approval with this installation's protected trust and actual inputs."""
-    with _installed_rotation_lock() as require_rotation_lock:
-        _verify_installed_approval_locked(
-            receipt, selection, selection_sha256, policy_sha256, selection_path=selection_path
-        )
+    with (
+        _installed_rotation_lock() as require_rotation_lock,
+        _hold_installed_signing_binding(
+            selection, selection_sha256, policy_sha256, selection_path=selection_path
+        ) as (expected_bytes, key, require_current),
+    ):
+        _verify_approval_signature(receipt, expected_bytes, key)
+        require_current()
         require_rotation_lock()
 
 
-def _verify_installed_approval_locked(
-    receipt, selection, selection_sha256, policy_sha256, *, selection_path=None
-):
+def _verify_approval_signature(receipt, expected_bytes: bytes, key: bytes) -> None:
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
@@ -645,9 +659,6 @@ def _verify_installed_approval_locked(
         or SIGNATURE_HEX.fullmatch(receipt["signature_hex"]) is None
     ):
         raise ValueError("Native release approval envelope differs")
-    expected_bytes, key = _installed_signing_binding_locked(
-        selection, selection_sha256, policy_sha256, selection_path=selection_path
-    )
     if (
         not isinstance(receipt["payload"], dict)
         or signing_bytes(receipt["payload"]) != expected_bytes
@@ -662,12 +673,40 @@ def _verify_installed_approval_locked(
         raise ValueError("Native release approval signature differs") from exc
 
 
-def _installed_signing_binding_locked(
+@contextmanager
+def _hold_installed_signing_binding(
     selection, selection_sha256, policy_sha256, *, selection_path=None
+) -> Iterator[tuple[bytes, bytes, Callable[[], None]]]:
+    """Keep the installed cohort used to authorize the approval open under the rotation lock."""
+    with ExitStack() as files:
+        checks = []
+
+        def read(path: Path, limit: int) -> bytes:
+            data, check = files.enter_context(_hold_installed_bytes(path, limit))
+            checks.append(check)
+            return data
+
+        def require_current() -> None:
+            for check in checks:
+                check()
+
+        message, key = _installed_signing_binding(
+            read, selection, selection_sha256, policy_sha256, selection_path=selection_path
+        )
+        require_current()
+        yield message, key, require_current
+
+
+def _installed_signing_binding(
+    read: Callable[[Path, int], bytes],
+    selection,
+    selection_sha256,
+    policy_sha256,
+    *,
+    selection_path=None,
 ) -> tuple[bytes, bytes]:
-    """Derive the allowed statement and verification key under the rotation lock."""
-    active = _installed_bytes(TRUST / "active-generation.json", PRODUCT_ACTIVE_MAX_BYTES)
-    key = _installed_bytes(TRUST / "deployment-public-key.bin", 32)
+    active = read(TRUST / "active-generation.json", PRODUCT_ACTIVE_MAX_BYTES)
+    key = read(TRUST / "deployment-public-key.bin", 32)
     payload = verify_installed_product_generation(active, key)
     require_matching_installed_recovery(
         payload,
@@ -677,14 +716,12 @@ def _installed_signing_binding_locked(
     manifest_sha = payload["release_manifest_sha256"]
     install_root = Path(payload["install_root"])
     manifest = install_root / "releases" / manifest_sha / "share/quanta/release-manifest.json"
-    manifest_raw = _installed_bytes(manifest, INSTALLED_DOCUMENT_MAX_BYTES)
+    manifest_raw = read(manifest, INSTALLED_DOCUMENT_MAX_BYTES)
     if hashlib.sha256(manifest_raw).hexdigest() != manifest_sha:
         raise ValueError("Native release approval manifest changed")
     if _installed_json(manifest_raw, "manifest").get("schema_version") != RELEASE_MANIFEST_SCHEMA:
         raise ValueError("Native release approval manifest schema differs")
-    ag5_record = _installed_bytes(
-        install_root / "records/active.json", INSTALLED_DOCUMENT_MAX_BYTES
-    )
+    ag5_record = read(install_root / "records/active.json", INSTALLED_DOCUMENT_MAX_BYTES)
     if hashlib.sha256(ag5_record).hexdigest() != payload["ag5_active_record_sha256"]:
         raise ValueError("Native release approval AG5 active record changed")
     ag5 = _installed_json(ag5_record, "AG5 active record").get("payload")
@@ -698,10 +735,6 @@ def _installed_signing_binding_locked(
         raise ValueError(
             "Native release approval AG5 active record differs from installed selection"
         )
-    if active != _installed_bytes(
-        TRUST / "active-generation.json", PRODUCT_ACTIVE_MAX_BYTES
-    ) or key != _installed_bytes(TRUST / "deployment-public-key.bin", 32):
-        raise ValueError("Native release approval installation changed")
     payload = binding(
         selection,
         selection_sha256,

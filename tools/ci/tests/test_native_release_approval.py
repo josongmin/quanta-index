@@ -44,6 +44,20 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def patch_installed_reads(monkeypatch, read):
+    @contextmanager
+    def hold(path, limit):
+        original = read(path, limit)
+
+        def require_current():
+            if read(path, limit) != original:
+                raise ValueError(f"Native release approval installed file changed: {path}")
+
+        yield original, require_current
+
+    monkeypatch.setattr(approval, "_hold_installed_bytes", hold)
+
+
 @pytest.mark.parametrize("change", ["none", "same-size", "replacement"])
 def test_installed_file_read_binds_the_named_file_version(tmp_path, monkeypatch, change):
     path = tmp_path / "installed-record"
@@ -76,10 +90,15 @@ def test_installed_file_read_binds_the_named_file_version(tmp_path, monkeypatch,
 
     monkeypatch.setattr(approval, "_open_installed_file", open_fixture)
     if change == "none":
-        assert approval._installed_bytes(path, len(original)) == original
+        with approval._hold_installed_bytes(path, len(original)) as (data, require_current):
+            assert data == original
+            require_current()
     else:
-        with pytest.raises(ValueError, match="installed file changed"):
-            approval._installed_bytes(path, len(original))
+        with (
+            pytest.raises(ValueError, match="installed file changed"),
+            approval._hold_installed_bytes(path, len(original)),
+        ):
+            pytest.fail("changed installed file was admitted")
         assert path.read_bytes() == (replacement if change == "same-size" else original)
         assert os.path.samestat(opened, path.stat()) == (change == "same-size")
 
@@ -365,7 +384,7 @@ def test_retirement_approval_binds_schema3_policy_and_uses_distinct_domain(tmp_p
         "deployment-public-key.bin": key.public_key().public_bytes_raw(),
         "release-manifest.json": manifest,
     }
-    monkeypatch.setattr(approval, "_installed_bytes", lambda path, _limit: installed[path.name])
+    patch_installed_reads(monkeypatch, lambda path, _limit: installed[path.name])
     approval.verify_installed_approval(
         receipt,
         selected,
@@ -533,7 +552,7 @@ def test_retirement_approval_publishes_canonical_receipt_and_replays_exactly(
         "deployment-public-key.bin": key.public_key().public_bytes_raw(),
         "release-manifest.json": manifest,
     }
-    monkeypatch.setattr(approval, "_installed_bytes", lambda path, _limit: installed[path.name])
+    patch_installed_reads(monkeypatch, lambda path, _limit: installed[path.name])
     monkeypatch.setattr(launcher, "_run_selected_command", Mock(return_value=0))
     target = tmp_path / "approved-native-q.json"
     call = dict(
@@ -685,7 +704,7 @@ def test_retirement_approval_does_not_publish_without_matching_ag5_record(
             return ag5_record
         return installed[path.name]
 
-    monkeypatch.setattr(approval, "_installed_bytes", read_installed)
+    patch_installed_reads(monkeypatch, read_installed)
 
     def observe_boot(*_args, **_kwargs):
         nonlocal ag5_record
@@ -705,7 +724,10 @@ def test_retirement_approval_does_not_publish_without_matching_ag5_record(
     error = FileNotFoundError if ag5_record is None else ValueError
     if publish and change_during == "signing":
         error = launcher.SelectionError
-    message = "records/active.json" if ag5_record is None else "AG5 active record changed"
+    if change_during is not None:
+        message = "installed file changed: .*records/active.json"
+    else:
+        message = "records/active.json" if ag5_record is None else "AG5 active record changed"
     with pytest.raises(error, match=message):
         approval.approve_selected_install(
             request,
@@ -780,7 +802,7 @@ def test_retirement_approval_requires_the_rust_install_contract(
             raise ValueError("installed file size differs")
         return data
 
-    monkeypatch.setattr(approval, "_installed_bytes", read_installed)
+    patch_installed_reads(monkeypatch, read_installed)
     boot = Mock(return_value=0)
     monkeypatch.setattr(launcher, "_run_selected_command", boot)
     target = root / "approved-native-q.json"
@@ -816,7 +838,7 @@ def test_retirement_approval_serializes_with_installed_rotation(
         "deployment-public-key.bin": key.public_key().public_bytes_raw(),
         "release-manifest.json": RELEASE_MANIFEST,
     }
-    monkeypatch.setattr(approval, "_installed_bytes", lambda path, _limit: installed[path.name])
+    patch_installed_reads(monkeypatch, lambda path, _limit: installed[path.name])
     target = root / "approved-native-q.json"
     with installed_rotation_file.open("rb") as installer:
 
@@ -913,7 +935,7 @@ def test_retirement_approval_detects_changed_installed_rotation_lock(
         publish(*args, **kwargs)
         change_lock()
 
-    monkeypatch.setattr(approval, "_installed_bytes", lambda path, _limit: installed[path.name])
+    patch_installed_reads(monkeypatch, lambda path, _limit: installed[path.name])
     monkeypatch.setattr(launcher, "_run_selected_command", verify_boot)
     if change_during == "publication":
         monkeypatch.setattr(launcher, "_publish_control_file_locked", replace_after_publish)
@@ -977,7 +999,7 @@ def test_approval_keeps_the_deployment_lock_when_returning_a_signature(
             replace_lock()
         return key.sign(message)
 
-    monkeypatch.setattr(approval, "_installed_bytes", lambda path, _limit: installed[path.name])
+    patch_installed_reads(monkeypatch, lambda path, _limit: installed[path.name])
     monkeypatch.setattr(launcher, "_run_selected_command", boot)
     sign = Mock(side_effect=sign_message)
     with pytest.raises(launcher.SelectionError, match="deployment lock changed"):
@@ -1081,7 +1103,7 @@ def test_retirement_approval_rechecks_current_installation_before_durable_return
         launcher=launcher,
         receipt_path=target,
     )
-    monkeypatch.setattr(approval, "_installed_bytes", lambda path, _limit: installed[path.name])
+    patch_installed_reads(monkeypatch, lambda path, _limit: installed[path.name])
     monkeypatch.setattr(launcher, "_run_selected_command", Mock(return_value=0))
     if retained:
         approval.approve_selected_install(request, **call)
@@ -1148,6 +1170,122 @@ def test_retirement_approval_rechecks_current_installation_before_durable_return
     sign.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    "boundary,role",
+    [
+        pytest.param("boot", "ag5", id="boot-ag5"),
+        pytest.param("signer", "manifest", id="signer-manifest"),
+        pytest.param("published", "active", id="published-active"),
+        pytest.param("reconciled", "key", id="reconciled-key"),
+        pytest.param("verify", "ag5", id="verify-ag5"),
+    ],
+)
+def test_installed_approval_keeps_the_original_cohort(tmp_path, monkeypatch, boundary, role):
+    root = tmp_path.resolve()
+    selected, request = selection_fixture(root, retired_policy=True)
+    manifest_sha = sha(RELEASE_MANIFEST)
+    key = Ed25519PrivateKey.generate()
+    active = signed_product_active(key, root, manifest_sha)
+    installed = {
+        "active": (approval.TRUST / "active-generation.json", active),
+        "key": (approval.TRUST / "deployment-public-key.bin", key.public_key().public_bytes_raw()),
+        "ag5": (root / "records/active.json", ag5_active_record(root, manifest_sha)),
+        "manifest": (
+            root / "releases" / manifest_sha / "share/quanta/release-manifest.json",
+            RELEASE_MANIFEST,
+        ),
+    }
+    for path, raw in installed.values():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+
+    @contextmanager
+    def open_fixture(path):
+        with path.open("rb") as stream:
+            yield stream, os.fstat(stream.fileno())
+
+    monkeypatch.setattr(approval, "_open_installed_file", open_fixture)
+    target = root / "approved-native-q.json"
+    sign = Mock(side_effect=key.sign)
+    boot = Mock(return_value=0)
+    monkeypatch.setattr(launcher, "_run_selected_command", boot)
+    call = dict(
+        q_sha256=selected.binary_sha256,
+        active_sha256=sha(active),
+        manifest_sha256=manifest_sha,
+        sign=sign,
+        launcher=launcher,
+        receipt_path=target,
+    )
+    path, raw = installed[role]
+    held = path.with_suffix(".held")
+
+    def replace_installed_file():
+        path.rename(held)
+        path.write_bytes(raw)
+
+    message = f"installed file changed: .*{path.name}"
+    with monkeypatch.context() as fault:
+        if boundary == "boot":
+            boot.side_effect = lambda *_args, **_kwargs: replace_installed_file() or 0
+            with pytest.raises(ValueError, match=message):
+                approval.approve_selected_install(request, **call)
+            sign.assert_not_called()
+        elif boundary == "signer":
+            sign.side_effect = lambda statement: replace_installed_file() or key.sign(statement)
+            with pytest.raises(launcher.SelectionError, match=message):
+                approval.approve_selected_install(request, **call)
+        elif boundary == "verify":
+            receipt = approval.approve_selected_install(request, **call)
+            verify_signature = approval._verify_approval_signature
+
+            def replace_after_signature(*args):
+                verify_signature(*args)
+                replace_installed_file()
+
+            fault.setattr(approval, "_verify_approval_signature", replace_after_signature)
+            with pytest.raises(ValueError, match=message):
+                approval.verify_installed_approval(
+                    receipt,
+                    selected,
+                    request["selection_sha256"],
+                    request["decision_policy_sha256"],
+                    selection_path=request["selection_path"],
+                )
+        else:
+            reconciled = boundary == "reconciled"
+            if reconciled:
+                approval.approve_selected_install(request, **call)
+            function = (
+                "_reconcile_retained_publication" if reconciled else "_publish_control_file_locked"
+            )
+            finish = getattr(launcher, function)
+
+            def replace_after_sync(*args, **kwargs):
+                result = finish(*args, **kwargs)
+                replace_installed_file()
+                return result
+
+            fault.setattr(launcher, function, replace_after_sync)
+            with pytest.raises(launcher.PersistenceUncertain, match="reconcile") as error:
+                approval.approve_selected_install(request, **call)
+            assert str(error.value.__cause__).endswith(str(path))
+
+    assert held.read_bytes() == path.read_bytes() == raw
+    assert not os.path.samestat(held.stat(), path.stat())
+    if boundary in {"published", "reconciled", "verify"}:
+        exact = target.read_bytes()
+        settled = approval.approve_selected_install(request, **call)
+        assert (
+            target.read_bytes()
+            == exact
+            == approval.canonical_retirement_receipt_bytes(settled) + b"\n"
+        )
+    else:
+        assert not target.exists()
+    assert sign.call_count == int(boundary != "boot")
+
+
 def test_d_approves_the_selected_q_and_f_requires_the_same_install(tmp_path, monkeypatch):
     selected, request = selection_fixture(tmp_path.resolve())
     manifest = RELEASE_MANIFEST
@@ -1174,7 +1312,7 @@ def test_d_approves_the_selected_q_and_f_requires_the_same_install(tmp_path, mon
         "deployment-public-key.bin": private_key.public_key().public_bytes_raw(),
         "release-manifest.json": manifest,
     }
-    monkeypatch.setattr(approval, "_installed_bytes", lambda path, _limit: installed[path.name])
+    patch_installed_reads(monkeypatch, lambda path, _limit: installed[path.name])
     approval.verify_installed_approval(
         issued,
         selected,
@@ -1199,6 +1337,7 @@ def test_d_approves_the_selected_q_and_f_requires_the_same_install(tmp_path, mon
     installed["active-generation.json"] = signed_product_active(
         private_key, tmp_path, manifest_sha, generation=2
     )
+    installed["active.json"] = ag5_active_record(tmp_path, manifest_sha, generation=2)
     with pytest.raises(ValueError, match="differs from the selected installation"):
         approval.verify_installed_approval(
             issued,
@@ -1231,7 +1370,7 @@ def test_f_requires_v2_recovery_to_approve_the_same_q(tmp_path, monkeypatch, for
         "deployment-public-key.bin": key.public_key().public_bytes_raw(),
         "release-manifest.json": manifest,
     }
-    monkeypatch.setattr(approval, "_installed_bytes", lambda path, _limit: installed[path.name])
+    patch_installed_reads(monkeypatch, lambda path, _limit: installed[path.name])
     if foreign_digest is None:
         approval.verify_installed_approval(
             receipt,
@@ -1274,7 +1413,7 @@ def test_f_requires_v3_facts_publication_to_approve_the_same_q(
         "deployment-public-key.bin": key.public_key().public_bytes_raw(),
         "release-manifest.json": manifest,
     }
-    monkeypatch.setattr(approval, "_installed_bytes", lambda path, _limit: installed[path.name])
+    patch_installed_reads(monkeypatch, lambda path, _limit: installed[path.name])
     if foreign_digest is None:
         approval.verify_installed_approval(
             receipt,
@@ -1318,7 +1457,7 @@ def test_f_requires_active_generation_signature_under_installed_key(
         "deployment-public-key.bin": key.public_key().public_bytes_raw(),
         "release-manifest.json": manifest,
     }
-    monkeypatch.setattr(approval, "_installed_bytes", lambda path, _limit: installed[path.name])
+    patch_installed_reads(monkeypatch, lambda path, _limit: installed[path.name])
 
     with pytest.raises(ValueError, match="installed Product generation signature"):
         approval.verify_installed_approval(
@@ -1444,7 +1583,11 @@ def test_f_requires_the_installed_trust_directory_chain_to_be_protected(tmp_path
         Path, "lstat", lambda path: owned_metadata(lstat(path), trusted=path != trust)
     )
     monkeypatch.setattr(os, "fstat", lambda fd: owned_metadata(fstat(fd), trusted=True))
-    with pytest.raises(ValueError, match="protected installed directory"):
-        approval._installed_bytes(key, 32)
+    with (
+        pytest.raises(ValueError, match="protected installed directory"),
+        approval._hold_installed_bytes(key, 32),
+    ):
+        pytest.fail("unprotected installed directory was admitted")
     trust.chmod(0o750)
-    assert approval._installed_bytes(key, 32) == b"x" * 32
+    with approval._hold_installed_bytes(key, 32) as (data, _):
+        assert data == b"x" * 32
