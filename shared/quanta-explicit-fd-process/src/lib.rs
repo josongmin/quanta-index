@@ -77,9 +77,9 @@ pub(crate) const MAX_PINNED_READ_ONLY_FILE_BYTES_V1: u64 = 64 * 1024 * 1024;
 pub(crate) struct SpawnedProcessV1 {
     pub(crate) pid_v1: libc::pid_t,
     pub(crate) isolated_process_group_v1: bool,
-    pub(crate) stdin_v1: OwnedFd,
-    pub(crate) stdout_v1: OwnedFd,
-    pub(crate) stderr_v1: OwnedFd,
+    pub(crate) stdin_v1: Option<OwnedFd>,
+    pub(crate) stdout_v1: Option<OwnedFd>,
+    pub(crate) stderr_v1: Option<OwnedFd>,
     pub(crate) process_lifetime_guard_v1: Option<platform::ProcessLifetimeGuardV1>,
 }
 

@@ -306,6 +306,51 @@ fn output_files_replace_child_pipes_without_reopening_paths_v1() {
 }
 
 #[test]
+fn fully_mapped_stdio_reads_the_owned_input_and_omits_parent_pipes_v1() {
+    let cat_v1 = std::path::Path::new("/bin/cat");
+    let source_v1 = File::open(cat_v1).expect("open cat image");
+    let image_v1 =
+        PinnedExecutableV1::try_pin_v1(&source_v1, &sha256_path_v1(cat_v1)).expect("pin cat image");
+    let input_v1 = tempfile::NamedTempFile::new().expect("owned input");
+    std::fs::write(input_v1.path(), b"descriptor input\n").expect("produce input");
+    let reader_v1 = File::open(input_v1.path()).expect("open read-only input");
+    let stdout_v1 = tempfile::NamedTempFile::new().expect("owned stdout");
+    let stderr_v1 = tempfile::NamedTempFile::new().expect("owned stderr");
+    let request_v1 = || {
+        ExplicitFdSpawnRequestV1::try_new_v1(
+            &image_v1,
+            ["/bin/cat"],
+            std::iter::empty::<(&str, &str)>(),
+        )
+        .expect("prepare mapped stdio helper")
+    };
+    assert!(matches!(
+        request_v1().with_child_input_file_v1(input_v1.as_file().as_fd()),
+        Err(ExplicitFdProcessErrorV1::InvalidChildInputFileDescriptor)
+    ));
+    let mut child_v1 = request_v1()
+        .with_child_input_file_v1(reader_v1.as_fd())
+        .expect("redirect stdin")
+        .with_child_output_file_v1(stdout_v1.as_file().as_fd(), libc::STDOUT_FILENO)
+        .expect("redirect stdout")
+        .with_child_output_file_v1(stderr_v1.as_file().as_fd(), libc::STDERR_FILENO)
+        .expect("redirect stderr")
+        .spawn_v1()
+        .expect("spawn mapped stdio helper");
+    assert!(child_v1.take_stdin_v1().is_none());
+    assert!(child_v1.take_stdout_v1().is_none());
+    assert!(child_v1.take_stderr_v1().is_none());
+    assert!(child_v1.wait_v1().expect("reap mapped helper").success());
+    assert_eq!(
+        std::fs::read(stdout_v1.path()).expect("read stdout"),
+        b"descriptor input\n"
+    );
+    assert!(std::fs::read(stderr_v1.path())
+        .expect("read stderr")
+        .is_empty());
+}
+
+#[test]
 fn in_place_source_overwrite_cannot_change_pinned_executable_v1() {
     let source_v1 = tempfile::NamedTempFile::new().expect("temporary executable");
     std::fs::copy(current_test_executable_path_v1(), source_v1.path())

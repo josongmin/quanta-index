@@ -12,13 +12,14 @@ pub(super) fn spawn_v1(
         .inner_v1
         .platform_v1
         .try_prepare_launch_image_v1()?;
-    let stdio_v1 = DarwinStdioFifosV1::try_new_v1()?;
-    let sources_v1 = prepare_sources_v1(request_v1)?;
-    let actions_v1 = prepare_actions_v1(request_v1, &stdio_v1, &sources_v1)?;
+    let stdio_v1 = DarwinStdioFifosV1::try_new_v1(
+        STDIO_TARGETS_V1.map(|fd_v1| request_v1.needs_stdio_pipe_v1(fd_v1)),
+    )?;
+    let sources_v1 = prepare_sources_v1(request_v1, &stdio_v1)?;
+    let actions_v1 = prepare_actions_v1(request_v1, &sources_v1)?;
     let attributes_v1 = SpawnAttributesV1::try_new_v1(request_v1.isolated_process_group_v1)?;
     let argv_pointers_v1 = c_pointer_vector_v1(&request_v1.argv_v1);
     let environment_pointers_v1 = c_pointer_vector_v1(&request_v1.environment_v1);
-    stdio_v1.verify_before_spawn_v1()?;
     request_v1.executable_v1.verify_v1()?;
     launch_image_v1.verify_before_spawn_v1()?;
     let pid_v1 = call_posix_spawn_v1(
@@ -31,30 +32,25 @@ pub(super) fn spawn_v1(
     drop(actions_v1);
     drop(attributes_v1);
     drop(sources_v1);
-    match stdio_v1.finish_after_spawn_v1(pid_v1) {
-        Ok(mut spawned_v1) => {
-            // Darwin dyld can continue loading through the launch pathname
-            // after posix_spawn returns. Transfer namespace ownership to the
-            // child so cleanup occurs only after wait/reap or kill/reap.
-            spawned_v1.process_lifetime_guard_v1 = Some(launch_image_v1);
-            spawned_v1.isolated_process_group_v1 = request_v1.isolated_process_group_v1;
-            Ok(spawned_v1)
-        }
-        Err(error_v1) => {
-            super::terminate_and_reap_v1(pid_v1, request_v1.isolated_process_group_v1);
-            drop(launch_image_v1);
-            Err(error_v1)
-        }
-    }
+    let mut spawned_v1 = stdio_v1.finish_after_spawn_v1(pid_v1);
+    // dyld can continue loading through the launch pathname after posix_spawn.
+    // The child handle retains this namespace through wait or kill-and-reap.
+    spawned_v1.process_lifetime_guard_v1 = Some(launch_image_v1);
+    spawned_v1.isolated_process_group_v1 = request_v1.isolated_process_group_v1;
+    Ok(spawned_v1)
 }
+
+const STDIO_TARGETS_V1: [i32; 3] = [libc::STDIN_FILENO, libc::STDOUT_FILENO, libc::STDERR_FILENO];
 
 struct SpawnSourcesV1 {
     cwd_v1: Option<OwnedFd>,
+    stdio_v1: [Option<OwnedFd>; 3],
     extras_v1: Vec<OwnedFd>,
 }
 
 fn prepare_sources_v1(
     request_v1: &ExplicitFdSpawnRequestV1<'_>,
+    stdio_v1: &DarwinStdioFifosV1,
 ) -> Result<SpawnSourcesV1, ExplicitFdProcessErrorV1> {
     let highest_target_v1 = request_v1
         .mappings_v1
@@ -78,6 +74,15 @@ fn prepare_sources_v1(
     } else {
         None
     };
+    let mut stdio_sources_v1 = [None, None, None];
+    for (index_v1, source_v1) in stdio_sources_v1.iter_mut().enumerate() {
+        if let Some(end_v1) = stdio_v1.child_end_v1(index_v1) {
+            let duplicate_v1 = duplicate_cloexec_at_least_v1(end_v1, next_source_v1)?;
+            next_source_v1 =
+                next_source_descriptor_v1(duplicate_v1.as_raw_fd(), STDIO_TARGETS_V1[index_v1])?;
+            *source_v1 = Some(duplicate_v1);
+        }
+    }
     let mut extra_sources_v1 = Vec::with_capacity(request_v1.mappings_v1.len());
     for mapping_v1 in &request_v1.mappings_v1 {
         let source_v1 = duplicate_cloexec_at_least_v1(
@@ -89,27 +94,21 @@ fn prepare_sources_v1(
     }
     Ok(SpawnSourcesV1 {
         cwd_v1: cwd_source_v1,
+        stdio_v1: stdio_sources_v1,
         extras_v1: extra_sources_v1,
     })
 }
 
 fn prepare_actions_v1(
     request_v1: &ExplicitFdSpawnRequestV1<'_>,
-    stdio_v1: &DarwinStdioFifosV1,
     sources_v1: &SpawnSourcesV1,
 ) -> Result<SpawnFileActionsV1, ExplicitFdProcessErrorV1> {
     let mut actions_v1 = SpawnFileActionsV1::try_new_v1()?;
-    actions_v1.add_open_v1(libc::STDIN_FILENO, stdio_v1.stdin_path_v1(), libc::O_RDONLY)?;
-    actions_v1.add_open_v1(
-        libc::STDOUT_FILENO,
-        stdio_v1.stdout_path_v1(),
-        libc::O_WRONLY,
-    )?;
-    actions_v1.add_open_v1(
-        libc::STDERR_FILENO,
-        stdio_v1.stderr_path_v1(),
-        libc::O_WRONLY,
-    )?;
+    for (source_v1, target_v1) in sources_v1.stdio_v1.iter().zip(STDIO_TARGETS_V1) {
+        if let Some(source_v1) = source_v1 {
+            actions_v1.add_dup_v1(source_v1.as_raw_fd(), target_v1)?;
+        }
+    }
     for (source_v1, mapping_v1) in sources_v1.extras_v1.iter().zip(&request_v1.mappings_v1) {
         actions_v1.add_dup_v1(source_v1.as_raw_fd(), mapping_v1.child_fd_v1)?;
     }
@@ -182,25 +181,6 @@ impl SpawnFileActionsV1 {
             });
         }
         Ok(Self { actions_v1 })
-    }
-
-    fn add_open_v1(
-        &mut self,
-        child_fd_v1: i32,
-        path_v1: &std::ffi::CStr,
-        flags_v1: i32,
-    ) -> Result<(), ExplicitFdProcessErrorV1> {
-        // SAFETY: actions is initialized and path is NUL-terminated.
-        let result_v1 = unsafe {
-            libc::posix_spawn_file_actions_addopen(
-                self.as_mut_ptr_v1(),
-                child_fd_v1,
-                path_v1.as_ptr(),
-                flags_v1 | libc::O_NOFOLLOW,
-                0,
-            )
-        };
-        spawn_call_result_v1(result_v1, "posix_spawn_file_actions_addopen_v1")
     }
 
     fn add_dup_v1(

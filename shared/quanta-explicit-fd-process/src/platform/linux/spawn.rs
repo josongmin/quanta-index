@@ -300,9 +300,9 @@ impl ParentPipesV1 {
         Ok(SpawnedProcessV1 {
             pid_v1,
             isolated_process_group_v1,
-            stdin_v1: stdin_write_v1,
-            stdout_v1: stdout_read_v1,
-            stderr_v1: stderr_read_v1,
+            stdin_v1: Some(stdin_write_v1),
+            stdout_v1: Some(stdout_read_v1),
+            stderr_v1: Some(stderr_read_v1),
             process_lifetime_guard_v1: None,
         })
     }

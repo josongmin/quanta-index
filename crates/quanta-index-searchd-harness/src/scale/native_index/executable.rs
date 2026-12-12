@@ -235,16 +235,17 @@ impl NativeExecutable {
         arguments: &[OsString],
         stderr: &File,
     ) -> Result<ExplicitFdChildV1> {
+        let stdin = File::open("/dev/null")?;
         let stdout = OpenOptions::new().write(true).open("/dev/null")?;
         let argv =
             std::iter::once(self.path.as_os_str()).chain(arguments.iter().map(OsString::as_os_str));
-        let mut child =
+        Ok(
             ExplicitFdSpawnRequestV1::try_new_v1(&self.image, argv, std::env::vars_os())?
+                .with_child_input_file_v1(stdin.as_fd())?
                 .with_child_output_file_v1(stdout.as_fd(), nix::libc::STDOUT_FILENO)?
                 .with_child_output_file_v1(stderr.as_fd(), nix::libc::STDERR_FILENO)?
-                .spawn_v1()?;
-        drop(child.take_stdin_v1());
-        Ok(child)
+                .spawn_v1()?,
+        )
     }
 
     pub(super) fn writer_preflight(&self, config: &Path, sqlite_temp: &Path) -> Result<()> {
@@ -378,6 +379,7 @@ fi
 
         assert!(captured.verify().is_err());
         let mut child = captured.spawn_macos(&[], &output)?;
+        assert!(child.take_stdin_v1().is_none());
         assert!(child.take_stdout_v1().is_none());
         assert!(child.take_stderr_v1().is_none());
         assert_eq!(child.wait_v1()?.code(), Some(23));

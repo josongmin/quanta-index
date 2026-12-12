@@ -271,7 +271,7 @@ pub(crate) enum ChildMappingSourceV1<'fd> {
     Pipe(BorrowedFd<'fd>),
     UnixDatagram(BorrowedFd<'fd>),
     RetainedRegularFile(BorrowedFd<'fd>),
-    OutputFile(BorrowedFd<'fd>),
+    StdioFile(BorrowedFd<'fd>),
 }
 
 #[derive(Debug)]
@@ -461,17 +461,33 @@ impl<'fd> ExplicitFdSpawnRequestV1<'fd> {
     /// Routes stdout or stderr to a caller-owned, writable file descriptor.
     /// The source remains CLOEXEC and the corresponding child pipe is absent.
     pub fn with_child_output_file_v1(
-        mut self,
+        self,
         file_v1: BorrowedFd<'fd>,
         child_fd_v1: RawFd,
     ) -> Result<Self, ExplicitFdProcessErrorV1> {
         if !matches!(child_fd_v1, libc::STDOUT_FILENO | libc::STDERR_FILENO) {
             return Err(ExplicitFdProcessErrorV1::InvalidChildDescriptor { child_fd_v1 });
         }
+        self.with_stdio_file_v1(file_v1, child_fd_v1)
+    }
+
+    /// Routes stdin from a caller-owned read-only descriptor without a child pipe.
+    pub fn with_child_input_file_v1(
+        self,
+        file_v1: BorrowedFd<'fd>,
+    ) -> Result<Self, ExplicitFdProcessErrorV1> {
+        self.with_stdio_file_v1(file_v1, libc::STDIN_FILENO)
+    }
+
+    fn with_stdio_file_v1(
+        mut self,
+        file_v1: BorrowedFd<'fd>,
+        child_fd_v1: RawFd,
+    ) -> Result<Self, ExplicitFdProcessErrorV1> {
         reject_duplicate_child_fd_v1(&self.mappings_v1, child_fd_v1)?;
-        validate_child_output_file_v1(file_v1)?;
+        validate_stdio_file_v1(file_v1, child_fd_v1)?;
         self.mappings_v1.push(ChildFdMappingV1 {
-            source_v1: ChildMappingSourceV1::OutputFile(file_v1),
+            source_v1: ChildMappingSourceV1::StdioFile(file_v1),
             child_fd_v1,
         });
         self.mappings_v1
@@ -497,8 +513,8 @@ impl<'fd> ExplicitFdSpawnRequestV1<'fd> {
                         ExplicitFdProcessErrorV1::InvalidRetainedRegularFileDescriptor
                     })?;
                 }
-                ChildMappingSourceV1::OutputFile(file_v1) => {
-                    validate_child_output_file_v1(*file_v1)?;
+                ChildMappingSourceV1::StdioFile(file_v1) => {
+                    validate_stdio_file_v1(*file_v1, mapping_v1.child_fd_v1)?;
                 }
                 _ => {}
             }
@@ -506,16 +522,27 @@ impl<'fd> ExplicitFdSpawnRequestV1<'fd> {
         let mut child_v1 = ExplicitFdChildV1::from_spawned_v1(platform::spawn_v1(&self))?;
         for mapping_v1 in &self.mappings_v1 {
             match (&mapping_v1.source_v1, mapping_v1.child_fd_v1) {
-                (ChildMappingSourceV1::OutputFile(_), libc::STDOUT_FILENO) => {
+                (ChildMappingSourceV1::StdioFile(_), libc::STDIN_FILENO) => {
+                    drop(child_v1.take_stdin_v1());
+                }
+                (ChildMappingSourceV1::StdioFile(_), libc::STDOUT_FILENO) => {
                     drop(child_v1.take_stdout_v1());
                 }
-                (ChildMappingSourceV1::OutputFile(_), libc::STDERR_FILENO) => {
+                (ChildMappingSourceV1::StdioFile(_), libc::STDERR_FILENO) => {
                     drop(child_v1.take_stderr_v1());
                 }
                 _ => {}
             }
         }
         Ok(child_v1)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn needs_stdio_pipe_v1(&self, child_fd_v1: RawFd) -> bool {
+        !self
+            .mappings_v1
+            .iter()
+            .any(|mapping_v1| mapping_v1.child_fd_v1 == child_fd_v1)
     }
 
     pub(crate) fn mapping_source_descriptor_v1<'mapping>(
@@ -526,7 +553,7 @@ impl<'fd> ExplicitFdSpawnRequestV1<'fd> {
             ChildMappingSourceV1::Pipe(pipe_v1) => *pipe_v1,
             ChildMappingSourceV1::UnixDatagram(socket_v1) => *socket_v1,
             ChildMappingSourceV1::RetainedRegularFile(file_v1) => *file_v1,
-            ChildMappingSourceV1::OutputFile(file_v1) => *file_v1,
+            ChildMappingSourceV1::StdioFile(file_v1) => *file_v1,
         }
     }
 }
@@ -554,7 +581,10 @@ fn reject_duplicate_child_fd_v1(
     Ok(())
 }
 
-fn validate_child_output_file_v1(file_v1: BorrowedFd<'_>) -> Result<(), ExplicitFdProcessErrorV1> {
+fn validate_stdio_file_v1(
+    file_v1: BorrowedFd<'_>,
+    child_fd_v1: RawFd,
+) -> Result<(), ExplicitFdProcessErrorV1> {
     if !platform::descriptor_is_cloexec_v1(file_v1)? {
         return Err(ExplicitFdProcessErrorV1::SourceDescriptorNotCloseOnExec);
     }
@@ -562,10 +592,16 @@ fn validate_child_output_file_v1(file_v1: BorrowedFd<'_>) -> Result<(), Explicit
     let file_type_v1 = u64::from(identity_v1.mode_v1) & u64::from(libc::S_IFMT);
     // SAFETY: F_GETFL reads flags from the live borrowed file descriptor.
     let flags_v1 = unsafe { libc::fcntl(file_v1.as_raw_fd(), libc::F_GETFL) };
-    if flags_v1 < 0
-        || (!identity_v1.regular_file_v1 && file_type_v1 != u64::from(libc::S_IFCHR))
-        || !matches!(flags_v1 & libc::O_ACCMODE, libc::O_WRONLY | libc::O_RDWR)
-    {
+    let usable_v1 =
+        flags_v1 >= 0 && (identity_v1.regular_file_v1 || file_type_v1 == u64::from(libc::S_IFCHR));
+    #[cfg(target_os = "linux")]
+    let usable_v1 = usable_v1 && flags_v1 & libc::O_PATH == 0;
+    let mode_v1 = flags_v1 & libc::O_ACCMODE;
+    if child_fd_v1 == libc::STDIN_FILENO {
+        if !usable_v1 || mode_v1 != libc::O_RDONLY {
+            return Err(ExplicitFdProcessErrorV1::InvalidChildInputFileDescriptor);
+        }
+    } else if !usable_v1 || !matches!(mode_v1, libc::O_WRONLY | libc::O_RDWR) {
         return Err(ExplicitFdProcessErrorV1::InvalidChildOutputFileDescriptor);
     }
     Ok(())

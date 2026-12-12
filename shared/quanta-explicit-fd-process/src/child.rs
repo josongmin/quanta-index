@@ -22,9 +22,9 @@ impl ExplicitFdChildV1 {
         Ok(Self {
             pid_v1: spawned_v1.pid_v1,
             isolated_process_group_v1: spawned_v1.isolated_process_group_v1,
-            stdin_v1: Some(File::from(spawned_v1.stdin_v1)),
-            stdout_v1: Some(File::from(spawned_v1.stdout_v1)),
-            stderr_v1: Some(File::from(spawned_v1.stderr_v1)),
+            stdin_v1: spawned_v1.stdin_v1.map(File::from),
+            stdout_v1: spawned_v1.stdout_v1.map(File::from),
+            stderr_v1: spawned_v1.stderr_v1.map(File::from),
             process_lifetime_guard_v1: spawned_v1.process_lifetime_guard_v1,
             isolated_process_group_killed_v1: false,
             waited_v1: false,
