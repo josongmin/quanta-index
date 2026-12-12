@@ -1761,6 +1761,125 @@ def test_nextest_reads_bound_store_config_after_cargo_entry(
         assert source.read_text() == foreign
 
 
+@pytest.mark.parametrize("kind", ["signal", "store", "pin", "profile"])
+def test_cargow_rejects_fifo_at_claim_handoff_without_waiting(cargo_env, tmp_path, kind):
+    if kind == "store" and sys.platform == "darwin":
+        pytest.skip("Darwin materializes its store under the immutable registry")
+    interpreter = Path(cargo_env["PATH"].split(os.pathsep)[0]) / "python3"
+    changed = tmp_path / "replaced-claim.json"
+    interpreter.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, subprocess, sys\n"
+        "from pathlib import Path\n"
+        "if len(sys.argv) == 5 and Path(sys.argv[2]).name == 'cargow_searchd_artifact.py':\n"
+        "    command = sys.argv[3]\n"
+        "    if command in ('check', 'hold'):\n"
+        "        claim = json.loads(sys.argv[4])\n"
+        "        path = Path(claim['path'])\n"
+        "        prefixes = {'signal': '.cargow-signal.', 'store': '.nextest-config.',\n"
+        "                    'pin': '.cargow-searchd-pin.', 'profile': '.cargow-coverage-preparation.'}\n"
+        "        record = Path(os.environ['QIDX_TEST_REPLACED'])\n"
+        "        if path.name.startswith(prefixes[os.environ['QIDX_TEST_CLAIM']]) and not record.exists():\n"
+        "            if command == 'check':\n"
+        "                subprocess.run([sys.executable, *sys.argv[1:]], check=True)\n"
+        "            held = path.rename(path.with_name(path.name + '.held'))\n"
+        "            os.mkfifo(path, 0o600)\n"
+        "            cargo_records = Path(os.environ['FAKE_CARGO_RECORDS'])\n"
+        "            size = cargo_records.stat().st_size if cargo_records.exists() else 0\n"
+        "            record.write_text(json.dumps({'path': str(path), 'held': str(held), 'claim': claim, 'size': size}))\n"
+        "            if command == 'check':\n"
+        "                raise SystemExit(0)\n"
+        "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n"
+    )
+    interpreter.chmod(0o755)
+    env = cargo_env | {"QIDX_TEST_CLAIM": kind, "QIDX_TEST_REPLACED": str(changed)}
+    command = {
+        "pin": ("nextest", "run", "--workspace"),
+        "profile": ("llvm-cov", "nextest", "--workspace"),
+    }.get(kind, ("nextest", "run"))
+    with running_cargow(env, *command) as process:
+        _, stderr = process.communicate(timeout=10)
+        assert process.returncode == 1, stderr.decode()
+    result = json.loads(changed.read_text())
+    original, replaced = Path(result["held"]), Path(result["path"])
+    assert replaced.is_fifo()
+    assert [original.stat().st_dev, original.stat().st_ino] == result["claim"]["identity"]
+    if kind in {"pin", "profile"}:
+        assert original.is_dir()
+        assert b"Not a directory" in stderr
+    else:
+        assert original.read_text() == result["claim"].get("contents", "")
+        assert b"temporary output ownership changed" in stderr
+    cargo_records = Path(cargo_env["FAKE_CARGO_RECORDS"])
+    assert (cargo_records.stat().st_size if cargo_records.exists() else 0) == result["size"]
+
+
+def test_cargow_claim_holder_lives_until_controller_pipe_closes(tmp_path):
+    creation = subprocess.run(
+        [sys.executable, "-B", str(ARTIFACT_TOOL), "create", str(tmp_path), "signal"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    path, token = creation.stdout.splitlines()
+    with subprocess.Popen(
+        [sys.executable, "-B", str(ARTIFACT_TOOL), "hold", token],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as holder:
+        assert holder.stdout is not None
+        try:
+            readable, _, _ = select.select([holder.stdout], [], [], 5)
+            assert readable and holder.stdout.readline() == b"held\n"
+            holder.send_signal(signal.SIGTERM)
+            assert holder.poll() is None
+            assert Path(path).exists()
+        finally:
+            holder.stdout.close()
+            try:
+                assert holder.wait(timeout=5) == 0
+            except subprocess.TimeoutExpired:
+                holder.kill()
+                holder.wait(timeout=5)
+                raise
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux sealed Nextest config")
+@pytest.mark.parametrize("change", ["omit-seal", "change-bytes"])
+def test_nextest_refuses_unverified_sealed_store_config(tmp_path, change):
+    inline = (
+        "import fcntl, os, sys\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import cargow_searchd_artifact as artifact\n"
+        "target = Path(sys.argv[2])\n"
+        "claim = artifact.create_claim(target, 'store', target / 'nextest')\n"
+        "fcntl_call = fcntl.fcntl\n"
+        "def change_before_seal(fd, command, *args):\n"
+        "    if command == fcntl.F_ADD_SEALS:\n"
+        "        if sys.argv[3] == 'omit-seal':\n"
+        "            args = (args[0] & ~fcntl.F_SEAL_WRITE,)\n"
+        "        else:\n"
+        "            assert os.pwrite(fd, b'X', 0) == 1\n"
+        "    return fcntl_call(fd, command, *args)\n"
+        "fcntl.fcntl = change_before_seal\n"
+        "try:\n"
+        "    with artifact.nextest_config(claim, ['cargo', artifact.STORE_TOOL + claim['path']]):\n"
+        "        raise AssertionError('unverified store config admitted')\n"
+        "finally:\n"
+        "    artifact.clean_claim(claim)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", inline, str(ARTIFACT_TOOL.parent), str(tmp_path), change],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    error = "missing required seals" if change == "omit-seal" else "changed before sealing"
+    assert result.returncode != 0 and error in result.stderr
+    assert not list(tmp_path.iterdir())
+
+
 def darwin_nextest_registry(env):
     cache = os.fsencode(os.path.abspath(env["QUANTA_INDEX_CACHE_ROOT"]))
     scope = hashlib.sha256(cache).hexdigest()[:24]

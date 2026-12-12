@@ -279,7 +279,7 @@ interrupt_cargo() {
   signal_forwarded=1
   local signum="$interrupted"
   # Before the bootstrap resets SIGINT, SIGTERM can still stop it.
-  if [[ "$signum" == INT ]] && ! python3 -B "$artifact_tool" signal-ready "$signal_claim" 71; then
+  if [[ "$signum" == INT ]] && ! python3 -B "$artifact_tool" signal-ready "$signal_claim"; then
     signum=TERM
   fi
   kill -"$signum" "$child_pid" 2>/dev/null || :
@@ -293,10 +293,19 @@ cargo_status() {
   return "$1"
 }
 
+wait_for_claim_holder() {
+  local ready=''
+  if IFS= read -r -u "$1" ready && [[ "$ready" == held ]]; then
+    cargo_status 0
+  else
+    cargo_status 1
+  fi
+}
+
 run_cancellable_cargo() {
   local result=0
   cargo_status 0 || return
-  python3 -B "$artifact_tool" signal-reset "$signal_claim" 71 || return
+  python3 -B "$artifact_tool" signal-reset "$signal_claim" || return
   if [[ -z "$interrupted" ]]; then
     # Bash ignores SIGINT in asynchronous commands. Restore its default
     # disposition before exec, including when Cargo runs without admission.
@@ -494,10 +503,9 @@ prepare_searchd_pin() {
   mkdir -p -- "$QUANTA_INDEX_CACHE_ROOT" || return
   cache_root="$(CDPATH='' cd -- "$QUANTA_INDEX_CACHE_ROOT" && pwd -P)" || return
   claim_record="$(python3 -B "$artifact_tool" create "$cache_root" pin)" || return
-  searchd_pin_dir="${claim_record%$'\n'*}"
   pin_claim="${claim_record##*$'\n'}"
-  exec 70< "$searchd_pin_dir" || return
-  python3 -B "$artifact_tool" hold "$pin_claim" 70 || return
+  exec 70< <(python3 -B "$artifact_tool" hold "$pin_claim") || return
+  wait_for_claim_holder 70 || return
   local -a constraints=()
   if ! has_arg --frozen "${@:1:$cargo_prefix_length}"; then
     if has_arg --frozen "${cargo_tail[@]}"; then
@@ -607,9 +615,8 @@ prepare_searchd_pin() {
     claim_record="$(python3 -B "$artifact_tool" create "$CARGO_TARGET_DIR" profile)" || return
     profile_dir="${claim_record%$'\n'*}"
     profile_claim="${claim_record##*$'\n'}"
-    python3 -B "$artifact_tool" check "$profile_claim" || return
-    exec 73< "$profile_dir" || return
-    python3 -B "$artifact_tool" hold "$profile_claim" 73 || return
+    exec 73< <(python3 -B "$artifact_tool" hold "$profile_claim") || return
+    wait_for_claim_holder 73 || return
     build+=(--target-dir "$CARGO_LLVM_COV_TARGET_DIR")
     # Pass the public show-env exports only to the external Cargo build.
     # shellcheck disable=SC2016
@@ -678,7 +685,7 @@ mark_lane_used_and_maybe_gc() {
   mkdir -p "${state_dir}"
   (
     nohup python3 "${SCRIPT_DIR}/../tools/ci/target_gc.py" --auto --protect-lane "${lane}" \
-      </dev/null >"${state_dir}/auto.log" 2>&1 &
+      70<&- 71<&- 72<&- 73<&- </dev/null >"${state_dir}/auto.log" 2>&1 &
   )
 }
 
@@ -689,6 +696,18 @@ cleanup_temporary_outputs() {
       result=1
     fi
   done
+  if [[ -n "$profile_claim" ]]; then
+    exec 73<&-
+  fi
+  if [[ -n "$config_claim" && "$OSTYPE" != darwin* ]]; then
+    exec 72<&-
+  fi
+  if [[ -n "$pin_claim" ]]; then
+    exec 70<&-
+  fi
+  if [[ -n "$signal_claim" ]]; then
+    exec 71<&-
+  fi
   signal_claim='' config_claim='' pin_claim='' profile_claim=''
   return "$result"
 }
@@ -700,10 +719,10 @@ main() {
     exec cargo "$@"
   fi
 
-  local child_pid='' interrupted='' signal_forwarded=0 signal_ready='' nextest_store_config=''
-  local searchd_pin_dir='' pin_claim='' signal_claim='' config_claim='' profile_claim='' claim_record
+  local child_pid='' interrupted='' signal_forwarded=0 nextest_store_config=''
+  local pin_claim='' signal_claim='' config_claim='' profile_claim='' claim_record
   local artifact_tool="${SCRIPT_DIR}/../tools/ci/cargow_searchd_artifact.py"
-  local searchd_pin=0 coverage_pin=0 coverage_clean=0 status=0
+  local searchd_pin=0 coverage_pin=0 coverage_clean=0 status=0 cleanup_status=0
   local cargo_command="${*:$cargo_start:1} ${*:$((cargo_start + 1)):1}"
   if [[ -n "${QUANTA_PROOF_DAEMON_WITNESS_DIR+x}" ]] && runs_tests "${@:$cargo_start}"; then
     if [[ -z "${QUANTA_INDEX_SEARCHD_BIN:-}" || -n "${QIDX_CARGOW_AUTO_SEARCHD_PIN+x}" ]]; then
@@ -735,11 +754,9 @@ main() {
     trap 'interrupt_cargo TERM' TERM
     mkdir -p -- "$CARGO_TARGET_DIR"
     claim_record="$(python3 -B "$artifact_tool" create "$CARGO_TARGET_DIR" signal)"
-    signal_ready="${claim_record%$'\n'*}"
     signal_claim="${claim_record##*$'\n'}"
-    python3 -B "$artifact_tool" check "$signal_claim"
-    exec 71< "$signal_ready"
-    python3 -B "$artifact_tool" hold "$signal_claim" 71
+    exec 71< <(python3 -B "$artifact_tool" hold "$signal_claim")
+    wait_for_claim_holder 71 || exit "$?"
   fi
 
   case "$cargo_command" in
@@ -784,9 +801,8 @@ main() {
       nextest_store_config="${claim_record%$'\n'*}"
       config_claim="${claim_record##*$'\n'}"
       if [[ "$OSTYPE" != darwin* ]]; then
-        python3 -B "$artifact_tool" check "$config_claim"
-        exec 72< "$nextest_store_config"
-        python3 -B "$artifact_tool" hold "$config_claim" 72
+        exec 72< <(python3 -B "$artifact_tool" hold "$config_claim")
+        wait_for_claim_holder 72 || exit "$?"
       fi
 
       # Tool configs are fallback layers. Keep the caller's options ahead of ours

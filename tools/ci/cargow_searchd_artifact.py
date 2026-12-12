@@ -9,7 +9,9 @@ import json
 import os
 import re
 import secrets
+import select
 import shutil
+import signal
 import stat
 import sys
 from collections.abc import Iterable
@@ -29,7 +31,7 @@ PIN_FILES = (
     BIN,
     BIN + ".exe",
 )
-DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK
 STORE_TOOL = "quanta-index-cargow-store:"
 DARWIN_STORE_PARENT = Path("/private/tmp")
 DARWIN_STORE_PREFIX = ".nextest-config."
@@ -567,26 +569,51 @@ def create_claim(parent, kind, store=None):
 
 
 def check_alias(claim):
+    opener = open_claim_directory if "files" in claim else open_claim_file
+    with opener(claim):
+        pass
+
+
+@contextmanager
+def open_claim_directory(claim):
     path = Path(claim["path"])
-    if "files" in claim:
-        require_identity(path.parent.lstat(), claim["parent"], path.parent, directory=True)
-        with open_directory(path, claim["identity"]) as directory:
-            for name, expected in claim["files"].items():
-                require_identity(
-                    os.stat(name, dir_fd=directory, follow_symlinks=False), expected, name
-                )
-        return
-    with open_directory(path.parent, claim["parent"]) as directory:
-        with open_file(directory, path.name, claim["identity"]) as stream:
-            if (
-                claim.get("immutable")
-                and not os.fstat(stream.fileno()).st_flags & stat.UF_IMMUTABLE
-            ):
-                raise ValueError(f"temporary config lost its immutable flag: {path}")
-            if "contents" in claim:
-                expected = claim["contents"].encode()
-                if stream.read(len(expected) + 1) != expected:
-                    raise ValueError(f"temporary config changed: {path}")
+    require_identity(path.parent.lstat(), claim["parent"], path.parent, directory=True)
+    with open_directory(path, claim["identity"]) as directory:
+        for name, expected in claim["files"].items():
+            require_identity(os.stat(name, dir_fd=directory, follow_symlinks=False), expected, name)
+        yield
+
+
+@contextmanager
+def open_claim_file(claim):
+    path = Path(claim["path"])
+    with (
+        open_directory(path.parent, claim["parent"]) as directory,
+        open_file(directory, path.name, claim["identity"]) as stream,
+    ):
+        if claim.get("immutable") and not os.fstat(stream.fileno()).st_flags & stat.UF_IMMUTABLE:
+            raise ValueError(f"temporary config lost its immutable flag: {path}")
+        if "contents" in claim:
+            expected = claim["contents"].encode()
+            if stream.read(len(expected) + 1) != expected:
+                raise ValueError(f"temporary config changed: {path}")
+        require_identity(
+            os.stat(path.name, dir_fd=directory, follow_symlinks=False), claim["identity"], path
+        )
+        yield stream
+
+
+def hold_claim(claim):
+    # The controller retains the read end through cleanup. Process-group
+    # cancellation must not drop the claimed inode before the controller exits.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    opener = open_claim_directory if "files" in claim else open_claim_file
+    with opener(claim):
+        notifications = select.poll()
+        notifications.register(sys.stdout.fileno(), select.POLLHUP | select.POLLERR)
+        print("held", flush=True)
+        notifications.poll()
 
 
 @contextmanager
@@ -601,14 +628,20 @@ def nextest_config(claim, argv):
     # provides an independent read cursor over the same sealed bytes each time.
     fd = os.memfd_create("quanta-nextest-store", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
     try:
+        expected = claim["contents"].encode()
         with os.fdopen(fd, "wb", closefd=False) as contents:
-            contents.write(claim["contents"].encode())
+            contents.write(expected)
         os.fchmod(fd, 0o400)
         seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
         fcntl.fcntl(fd, fcntl.F_ADD_SEALS, seals)
+        if fcntl.fcntl(fd, fcntl.F_GET_SEALS) & seals != seals:
+            raise ValueError("temporary Nextest config is missing required seals")
         end = argv.index("--") if "--" in argv else len(argv)
         index = argv.index(STORE_TOOL + claim["path"], 0, end)
         with open(f"/proc/self/fd/{fd}", "rb") as reader:
+            if reader.read(len(expected) + 1) != expected:
+                raise ValueError("temporary Nextest config changed before sealing")
+            reader.seek(0)
             reader_fd = reader.fileno()
             argv[index] = f"{STORE_TOOL}/proc/self/fd/{reader_fd}"
             os.set_inheritable(reader_fd, True)
@@ -704,14 +737,15 @@ def main(args):
     if command == "check":
         check_alias(claim)
         return
-    if command in ("hold", "signal-reset", "signal-ready"):
-        fd = int(rest[0])
-        require_identity(os.fstat(fd), claim["identity"], path, directory="files" in claim)
-        if command == "signal-reset":
-            mark_signal(value, ready=False)
-        elif command == "signal-ready":
-            return 0 if os.pread(fd, 1, 0) == b"1" else 1
+    if command == "hold":
+        hold_claim(claim)
         return
+    if command == "signal-reset":
+        mark_signal(value, ready=False)
+        return
+    if command == "signal-ready":
+        with open_claim_file(claim) as marker:
+            return 0 if marker.read(1) == b"1" else 1
     files = claim["files"]
     with open_directory(path, claim["identity"]) as fd:
         if command == "capture":
