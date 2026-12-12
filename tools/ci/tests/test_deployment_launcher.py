@@ -3750,7 +3750,9 @@ def test_selected_binary_refuses_identity_change_before_spawn(
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux Native ELF descriptor exec")
 @pytest.mark.parametrize("stock_sqlite", [False, True], ids=["unmetered", "stock-sqlite"])
-@pytest.mark.parametrize("change", ["path-replaced", "inode-changed", "missing-seal", "size-bound"])
+@pytest.mark.parametrize(
+    "change", ["path-replaced", "inode-changed", "missing-seal", "size-bound", "image-before-seal"]
+)
 def test_native_elf_exec_is_bound_to_selected_descriptor(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -3783,10 +3785,13 @@ def test_native_elf_exec_is_bound_to_selected_descriptor(
     seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
     real_fcntl = fcntl.fcntl
 
-    def omit_write_seal(fd, cmd, *args):
+    def change_before_seal(fd, cmd, *args):
         if cmd == fcntl.F_ADD_SEALS:
             assert args == (seals,)
-            args = (seals & ~fcntl.F_SEAL_WRITE,)
+            if change == "missing-seal":
+                args = (seals & ~fcntl.F_SEAL_WRITE,)
+            else:
+                assert os.pwrite(fd, bytes([original[8] ^ 1]), 8) == 1
         return real_fcntl(fd, cmd, *args)
 
     def observe_selected_open(path, flags, mode=0o777, *, dir_fd=None):
@@ -3816,13 +3821,16 @@ def test_native_elf_exec_is_bound_to_selected_descriptor(
     monkeypatch.setattr(launcher.os, "open", observe_selected_open)
     monkeypatch.setattr(launcher.subprocess, "Popen", change_at_spawn)
     with launcher.deployment_lock(path) as lock_fd:
-        if change in {"missing-seal", "size-bound"}:
-            if change == "missing-seal":
-                monkeypatch.setattr(launcher.fcntl, "fcntl", omit_write_seal)
-                reason = "missing required executable seals"
-            else:
+        if change in {"missing-seal", "size-bound", "image-before-seal"}:
+            if change == "size-bound":
                 monkeypatch.setattr(launcher, "MAX_NATIVE_IMAGE_BYTES", len(original) - 1)
                 reason = "exceeds its executable size bound"
+            else:
+                monkeypatch.setattr(launcher.fcntl, "fcntl", change_before_seal)
+                reason = {
+                    "missing-seal": "missing required executable seals",
+                    "image-before-seal": "selected binary SHA-256 changed",
+                }[change]
             with pytest.raises(launcher.SelectionError, match=reason):
                 launcher._run_selected_command(selection, "serve-native", lock_fd)
             assert not inherited_images and binary.read_bytes() == original
