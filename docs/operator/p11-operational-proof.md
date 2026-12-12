@@ -85,9 +85,12 @@ sources for both named imports and explicit file loads. A new local import must
 be included in the captured source list before signed issuance can use it.
 The issuer checks the returned contract digest against the workspace contract.
 Quanta opens the contract-selected GQLang checkout before starting the
-supplier verifier. The receipt must name that checkout. Quanta reads the
-digest-checked manifests through the held directory descriptor and checks
-the configured path again before accepting the receipt.
+supplier verifier and holds the Semantica and GQLang directories through Cargo
+resolution or live proof validation. For direct GQLang dependencies, Quanta
+checks the manifest bytes against the supplier receipt. For transitive GQLang
+path dependencies, it checks the consumed manifest bytes against the GQLang
+commit named by that receipt. It checks both checkout identities before
+accepting the result.
 Cleanup retains replacement entries and files whose ownership could not be
 bound to a completed phase.
 Candidate validation and signed staging read the runner's original file

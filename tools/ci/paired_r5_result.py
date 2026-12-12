@@ -50,10 +50,10 @@ from tools.ci.paired_cargo_resolution import (
     EXTERNAL_WORKSPACES_CONTRACT,
     REQUIRED_QUANTA_PACKAGES,
     frozen_source_head,
+    hold_path_suppliers,
     hold_supplier_python,
     resolve_from_qbc,
     source_python_environment,
-    verify_path_suppliers,
 )
 from tools.ci.proof_json import parse_proof_json
 
@@ -790,7 +790,11 @@ def _verify_resolution_files(
 
 
 def _verify_resolved_package_files(
-    root: Path, packages: Any, *, admitted_manifests: dict[str, Path] | None = None
+    root: Path,
+    packages: Any,
+    *,
+    admitted_manifests: dict[str, Path] | None = None,
+    read_manifest: Callable[[Path], bytes] | None = None,
 ) -> None:
     if not isinstance(packages, list):
         raise ValueError("paired resolver package inventory is missing")
@@ -801,9 +805,10 @@ def _verify_resolved_package_files(
         if relative.is_absolute() or ".." in relative.parts or relative.name != "Cargo.toml":
             raise ValueError("paired resolver package manifest path is invalid")
         path = (root / relative).resolve(strict=True)
-        if not path.is_relative_to(root) or package.get("manifest_sha256") != "sha256:" + _sha(
-            path.read_bytes()
-        ):
+        if not path.is_relative_to(root):
+            raise ValueError("paired resolver package source identity changed")
+        raw = path.read_bytes() if read_manifest is None else read_manifest(path)
+        if package.get("manifest_sha256") != "sha256:" + _sha(raw):
             raise ValueError("paired resolver package source identity changed")
         if admitted_manifests is not None:
             name = package.get("name")
@@ -818,17 +823,18 @@ def has_resolution_suppliers(pair: Path, resolutions: dict[str, Any]) -> bool:
 
 
 def verify_resolution_suppliers(root: Path, pair: Path, resolutions: dict[str, Any]) -> None:
-    suppliers = verify_path_suppliers(root, pair)
-    for item in resolutions.values():
-        if _canonical(item.get("external_path_pins")) != _canonical(suppliers["receipt"]):
-            raise ValueError(
-                "paired resolver external supplier custody changed before release preflight"
+    with hold_path_suppliers(root, pair) as (suppliers, read_gqlang):
+        for item in resolutions.values():
+            if _canonical(item.get("external_path_pins")) != _canonical(suppliers["receipt"]):
+                raise ValueError(
+                    "paired resolver external supplier custody changed before release preflight"
+                )
+            _verify_resolved_package_files(
+                suppliers["gqlang_root"],
+                item.get("gqlang_packages"),
+                admitted_manifests=suppliers["gqlang_manifests"],
+                read_manifest=read_gqlang,
             )
-        _verify_resolved_package_files(
-            suppliers["gqlang_root"],
-            item.get("gqlang_packages"),
-            admitted_manifests=suppliers["gqlang_manifests"],
-        )
 
 
 def _require_exact_resolution(actual: dict[str, Any], expected: dict[str, Any], label: str) -> None:

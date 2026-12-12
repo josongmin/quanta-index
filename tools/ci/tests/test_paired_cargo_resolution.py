@@ -13,6 +13,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -90,14 +91,14 @@ def resolution(tmp_path, monkeypatch):
         "packages": packages,
         "resolve": {"nodes": nodes},
     }
+    suppliers = {
+        "gqlang_root": tmp_path / "quanta-gqlang-v2",
+        "gqlang_manifests": {},
+        "receipt": {},
+    }
+    monkeypatch.setattr(MODULE, "verify_path_suppliers", lambda *_: suppliers)
     monkeypatch.setattr(
-        MODULE,
-        "verify_path_suppliers",
-        lambda *_: {
-            "gqlang_root": tmp_path / "quanta-gqlang-v2",
-            "gqlang_manifests": {},
-            "receipt": {},
-        },
+        MODULE, "hold_path_suppliers", lambda *_: nullcontext((suppliers, Path.read_bytes))
     )
     return quanta, paired, consumer, metadata
 
@@ -942,7 +943,7 @@ def test_supplier_bootstrap_uses_the_approved_issuer_descriptor(tmp_path, monkey
 
     monkeypatch.setattr(MODULE, "_held_python", held_python)
     monkeypatch.setattr(
-        MODULE, "_committed_supplier_inputs", lambda _: (b"# checked source", SUPPLIER_CONTRACT)
+        MODULE, "_committed_supplier_inputs", lambda *_: (b"# checked source", SUPPLIER_CONTRACT)
     )
     monkeypatch.setattr(MODULE.subprocess, "run", run_bootstrap)
     with MODULE.hold_supplier_python(fd):
@@ -1183,7 +1184,7 @@ def test_supplier_receipt_requires_held_gqlang_directory(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(MODULE, "_held_python", lambda fd: f"/proc/self/fd/{fd}")
     monkeypatch.setattr(
-        MODULE, "_committed_supplier_inputs", lambda _: (b"# checked source", SUPPLIER_CONTRACT)
+        MODULE, "_committed_supplier_inputs", lambda *_: (b"# checked source", SUPPLIER_CONTRACT)
     )
     monkeypatch.setattr(MODULE.subprocess, "run", run)
     if boundary == "manifest-read":
@@ -1215,6 +1216,11 @@ def test_reachable_gqlang_package_must_resolve_inside_admitted_checkout(resoluti
     metadata["packages"].append(dependency)
     metadata["resolve"]["nodes"][-1]["dependencies"].append(name)
     metadata["resolve"]["nodes"].append({"id": name, "dependencies": [], "features": []})
+    reads = []
+
+    def read_admitted_manifest(path):
+        reads.append(path)
+        return path.read_bytes()
 
     def validate_gqlang():
         return MODULE.validate_resolution(
@@ -1224,6 +1230,7 @@ def test_reachable_gqlang_package_must_resolve_inside_admitted_checkout(resoluti
             consumer=consumer,
             gqlang_root=gqlang,
             gqlang_manifests={name: manifest},
+            read_gqlang=read_admitted_manifest,
         )
 
     assert validate_gqlang()["gqlang_packages"][0]["manifest"] == "crates/frontend/Cargo.toml"
@@ -1233,6 +1240,7 @@ def test_reachable_gqlang_package_must_resolve_inside_admitted_checkout(resoluti
     dependency["manifest_path"] = str(foreign)
     with pytest.raises(ValueError, match="differs from the admitted manifest"):
         validate_gqlang()
+    assert reads == [manifest]
 
 
 def test_actual_resolver_output_roundtrips_into_paired_runner(resolution):

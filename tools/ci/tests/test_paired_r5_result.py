@@ -839,6 +839,154 @@ def test_complete_minimal_pair_file_and_feature_custody(tmp_path: Path) -> None:
     assert _require_exact_resolution(resolutions["kernel"], resolutions["kernel"], "kernel") is None
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        "none",
+        "before-read",
+        "after-read",
+        "direct-bytes",
+        "transitive-bytes",
+        "transitive-untracked",
+        "paired-receipt",
+        "paired-return",
+    ],
+)
+def test_live_gqlang_package_reads_keep_the_supplier_admission(tmp_path, monkeypatch, change):
+    root, pair, resolutions = _complete_resolution_fixture(tmp_path.resolve())
+    gqlang = pair.parent / "quanta-gqlang-v2"
+    contract = pair / RUNNER.EXTERNAL_WORKSPACES_CONTRACT
+    contract.parent.mkdir(parents=True)
+    contract_bytes = (
+        b'schema = "external-rust-workspaces.v1"\n'
+        b'[workspaces.gqlang_v2]\ncheckout_directory = "quanta-gqlang-v2"\n'
+    )
+    contract.write_bytes(contract_bytes)
+    direct = "crates/frontend/Cargo.toml"
+    transitive = "crates/pipeline/Cargo.toml"
+    original = {
+        direct: b'[package]\nname = "frontend"\nversion = "0.1.0"\n',
+        transitive: b'[package]\nname = "pipeline"\nversion = "0.1.0"\n',
+    }
+    for relative, raw in original.items():
+        path = gqlang / relative
+        path.parent.mkdir(parents=True)
+        path.write_bytes(raw)
+    git = ["git", "-C", str(gqlang)]
+    tracked = [direct] if change == "transitive-untracked" else list(original)
+    for args in (
+        ["init", "-q"],
+        ["add", "--", *tracked],
+        [
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "admit GQLang fixture",
+        ],
+    ):
+        subprocess.run([*git, *args], check=True, capture_output=True)
+    revision = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    approved = {
+        "contract_digest": hashlib.sha256(contract.read_bytes()).hexdigest(),
+        "source_manifest_digest": "1" * 64,
+        "workspaces": {
+            "index": {"manifests": {}},
+            "gqlang_v2": {
+                "revision": revision,
+                "manifests": {direct: hashlib.sha256(original[direct]).hexdigest()},
+            },
+        },
+    }
+    receipt = {
+        **approved,
+        "schema": "external-rust-workspace-receipt.v1",
+        "checkout_roots": {"index": str(root), "gqlang_v2": str(gqlang)},
+    }
+    resolutions = {"runtime": resolutions["runtime"]}
+    resolution = resolutions["runtime"]
+    resolution["external_path_pins"] = approved
+    changed_path = direct if change == "direct-bytes" else transitive
+    current = dict(original)
+    if change in {"direct-bytes", "transitive-bytes"}:
+        current[changed_path] = original[changed_path].replace(b"0.1.0", b"0.2.0")
+    resolution["gqlang_packages"] = [
+        {
+            "manifest": relative,
+            "name": name,
+            "manifest_sha256": "sha256:" + hashlib.sha256(current[relative]).hexdigest(),
+        }
+        for relative, name in ((transitive, "pipeline"), (direct, "frontend"))
+    ]
+    held = gqlang.with_name("held-gqlang")
+    initial = gqlang.stat()
+    held_pair = pair.with_name("held-semantica")
+    initial_pair = pair.stat()
+    verify = RUNNER._verify_resolved_package_files
+    subprocess_run = subprocess.run
+
+    def replace_gqlang():
+        gqlang.rename(held)
+        for relative, raw in original.items():
+            path = gqlang / relative
+            path.parent.mkdir(parents=True)
+            path.write_bytes(raw)
+
+    def replace_pair():
+        pair.rename(held_pair)
+        contract.parent.mkdir(parents=True)
+        contract.write_bytes(contract_bytes)
+
+    def run_supplier(argv, **kwargs):
+        if argv[0] != sys.executable:
+            return subprocess_run(argv, **kwargs)
+        if change == "paired-receipt":
+            replace_pair()
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(receipt).encode(), stderr=b"")
+
+    def verify_during_change(*args, **kwargs):
+        if change == "before-read":
+            replace_gqlang()
+        if change in {"direct-bytes", "transitive-bytes"}:
+            (gqlang / changed_path).write_bytes(current[changed_path])
+        verify(*args, **kwargs)
+        if change == "after-read":
+            replace_gqlang()
+        if change == "paired-return":
+            replace_pair()
+
+    monkeypatch.setattr(subprocess, "run", run_supplier)
+    monkeypatch.setattr(RUNNER, "_verify_resolved_package_files", verify_during_change)
+    if change == "none":
+        RUNNER.verify_resolution_suppliers(root, pair, resolutions)
+        assert (gqlang / transitive).read_bytes() == original[transitive]
+    else:
+        diagnostic = {
+            "direct-bytes": "admitted GQLang manifest changed",
+            "transitive-bytes": "GQLang package manifest differs from the supplier commit",
+            "transitive-untracked": "missing regular committed source",
+            "paired-receipt": "Semantica supplier root changed",
+            "paired-return": "Semantica supplier root changed",
+        }.get(change, "GQLang supplier root changed" if change == "after-read" else "root changed")
+        with pytest.raises(ValueError, match=diagnostic):
+            RUNNER.verify_resolution_suppliers(root, pair, resolutions)
+        if change in {"direct-bytes", "transitive-bytes", "transitive-untracked"}:
+            assert (gqlang / changed_path).read_bytes() == current[changed_path]
+        elif change in {"paired-receipt", "paired-return"}:
+            assert os.path.samestat(initial_pair, held_pair.stat())
+            assert not os.path.samestat(initial_pair, pair.stat())
+            assert (
+                contract.read_bytes()
+                == (held_pair / RUNNER.EXTERNAL_WORKSPACES_CONTRACT).read_bytes()
+            )
+        else:
+            assert os.path.samestat(initial, held.stat())
+            assert not os.path.samestat(initial, gqlang.stat())
+            assert (gqlang / transitive).read_bytes() == (held / transitive).read_bytes()
+
+
 @pytest.mark.parametrize("lock_path", ["Cargo.lock", "/Cargo.lock", "../Cargo.lock"])
 def test_paired_lock_path_refuses_another_anchor(tmp_path: Path, lock_path: str) -> None:
     root, paired, resolutions = _complete_resolution_fixture(tmp_path)
@@ -1584,17 +1732,21 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
         def supplier_receipt():
             return {"workspaces": {"gqlang_v2": {"revision": supplier_pin.read_text()}}}
 
+        @contextmanager
         def read_suppliers(quanta, semantica):
             assert (quanta, semantica) == (root, pair)
-            return {
-                "receipt": supplier_receipt(),
-                "gqlang_root": tmp_path,
-                "gqlang_manifests": {},
-            }
+            yield (
+                {
+                    "receipt": supplier_receipt(),
+                    "gqlang_root": tmp_path,
+                    "gqlang_manifests": {},
+                },
+                Path.read_bytes,
+            )
 
         for resolution in resolutions.values():
             resolution.update(external_path_pins=supplier_receipt(), gqlang_packages=[])
-        monkeypatch.setattr(RUNNER, "verify_path_suppliers", read_suppliers)
+        monkeypatch.setattr(RUNNER, "hold_path_suppliers", read_suppliers)
 
     def replace_evidence():
         evidence.rename(held)

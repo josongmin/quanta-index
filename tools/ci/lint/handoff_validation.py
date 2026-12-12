@@ -204,9 +204,11 @@ def _consume_repo_regular_file(
         os.close(directory_fd)
 
 
-def _read_repo_regular_bytes(root: Path, value: str, *, label: str) -> bytes:
+def _read_repo_regular_bytes(
+    root: Path, value: str, *, label: str, root_fd: int | None = None
+) -> bytes:
     return _consume_repo_regular_file(
-        root, value, label=label, consume=lambda handle: handle.read()
+        root, value, label=label, consume=lambda handle: handle.read(), root_fd=root_fd
     )
 
 
