@@ -9,12 +9,16 @@ use std::os::unix::{
     net::UnixStream,
 };
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+#[cfg(not(target_os = "macos"))]
+use std::process::{Child as NativeChild, Stdio};
+use std::process::{Command, ExitStatus};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::product_xfs::ProductXfsProfile;
 use anyhow::{Context as _, Result};
+#[cfg(target_os = "macos")]
+use quanta_explicit_fd_process::ExplicitFdChildV1 as NativeChild;
 use quanta_index_contract::index::{
     CatalogView, CollectionId, Digest, GroupActivation, IndexInstanceId, IndexKind, IndexProfile,
     InputDomain, InstanceSpec, ObjectRef, OperationKey, OwnerKey, OwnerMutation, ProducerId,
@@ -353,7 +357,8 @@ fn mixed_load_selection(
 }
 
 struct NativeDaemon {
-    child: Child,
+    child: NativeChild,
+    pid: u32,
     executable: NativeExecutable,
 }
 
@@ -390,22 +395,47 @@ impl NativeDaemon {
         let sqlite_temp = quota_root.map(|root| {
             root.join(quanta_index_searchd::app::state_root_quota::STOCK_SQLITE_TEMP_DIR_NAME)
         });
-        let mut command = binary.command(sqlite_temp.as_deref())?;
-        let _arguments = command.arg("serve-native").arg("--config").arg(config);
+        let mut arguments = vec![
+            "serve-native".into(),
+            "--config".into(),
+            config.as_os_str().to_owned(),
+        ];
         if let Some(trace) = trace {
-            let _trace_argument = command
-                .arg("--diagnostic-trace")
-                .arg(trace)
-                .arg("--trace-max-output-bytes")
-                .arg(trace_max_output_bytes.to_string());
+            arguments.extend([
+                "--diagnostic-trace".into(),
+                trace.as_os_str().to_owned(),
+                "--trace-max-output-bytes".into(),
+                trace_max_output_bytes.to_string().into(),
+            ]);
         }
-        let child = command
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(stderr))
-            .spawn()
-            .with_context(|| format!("start native daemon {}", binary.path().display()))?;
+        let start_context = || format!("start native daemon {}", binary.path().display());
+        #[cfg(not(target_os = "macos"))]
+        let (child, pid) = {
+            let child = binary
+                .command(sqlite_temp.as_deref())?
+                .args(arguments)
+                .stdout(Stdio::null())
+                .stderr(Stdio::from(stderr))
+                .spawn()
+                .with_context(start_context)?;
+            let pid = child.id();
+            (child, pid)
+        };
+        #[cfg(target_os = "macos")]
+        let (child, pid) = {
+            anyhow::ensure!(
+                sqlite_temp.is_none(),
+                "Native SQLite writer requires Linux XFS StateRoot quota"
+            );
+            let child = binary
+                .spawn_macos(&arguments, &stderr)
+                .with_context(start_context)?;
+            let pid = u32::try_from(child.pid_v1()).context("invalid native daemon PID")?;
+            (child, pid)
+        };
         let mut daemon = Self {
             child,
+            pid,
             executable: binary.clone(),
         };
         let deadline = Instant::now()
@@ -418,9 +448,9 @@ impl NativeDaemon {
                     .context("read native daemon readiness peer credentials")?;
                 if let Some(pid) = peer.pid {
                     anyhow::ensure!(
-                        pid == daemon.child.id(),
+                        pid == daemon.pid,
                         "native daemon readiness socket belongs to PID {pid}, expected child {}",
-                        daemon.child.id(),
+                        daemon.pid,
                     );
                 }
                 binary
@@ -428,7 +458,7 @@ impl NativeDaemon {
                     .context("native executable changed during startup")?;
                 return Ok(daemon);
             }
-            if let Some(status) = daemon.child.try_wait()? {
+            if let Some(status) = daemon.try_wait()? {
                 return Err(daemon_diagnostic::attach(
                     anyhow::anyhow!("native daemon exited {status}"),
                     stderr_path,
@@ -439,6 +469,14 @@ impl NativeDaemon {
             }
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    fn try_wait(&mut self) -> Result<Option<ExitStatus>> {
+        #[cfg(target_os = "macos")]
+        let status = self.child.try_wait_v1()?;
+        #[cfg(not(target_os = "macos"))]
+        let status = self.child.try_wait()?;
+        Ok(status)
     }
 
     fn linux_peak_rss_bytes(&self) -> Result<Option<u64>> {
@@ -461,7 +499,7 @@ impl NativeDaemon {
         }
         let status = Command::new("kill")
             .arg("-TERM")
-            .arg(self.child.id().to_string())
+            .arg(self.pid.to_string())
             .status()?;
         if !status.success() {
             anyhow::bail!("failed to signal native daemon");
@@ -470,7 +508,7 @@ impl NativeDaemon {
             .checked_add(STOP_TIMEOUT)
             .context("native shutdown deadline overflow")?;
         loop {
-            if let Some(status) = self.child.try_wait()? {
+            if let Some(status) = self.try_wait()? {
                 if status.success() {
                     return self
                         .executable
@@ -487,6 +525,7 @@ impl NativeDaemon {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 impl Drop for NativeDaemon {
     fn drop(&mut self) {
         drop(self.child.kill());
@@ -1407,7 +1446,7 @@ fn measure_native_inner(
         )
     })
     .map_err(|error| with_prefix(&phases, &observation, &churn, &publication, workload, error))?;
-    let mut sampler = observation.start("first_daemon", daemon.child.id(), &root);
+    let mut sampler = observation.start("first_daemon", daemon.pid, &root);
     let client = NativeUdsClient::new(socket.clone());
     let run = (|| -> Result<_> {
         let genesis = timed("workspace_create", &root, &mut phases, trace, || {
@@ -1877,7 +1916,7 @@ fn measure_native_inner(
         )
     })
     .map_err(|error| with_prefix(&phases, &observation, &churn, &publication, workload, error))?;
-    let mut reopen_sampler = observation.start("reopened_daemon", reopened.child.id(), &root);
+    let mut reopen_sampler = observation.start("reopened_daemon", reopened.pid, &root);
     let reopened_client = NativeUdsClient::new(socket.clone());
     let reopen_run = (|| -> Result<_> {
         let last = corpus.last().context("native scale corpus empty")?;

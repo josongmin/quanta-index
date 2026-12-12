@@ -61,7 +61,8 @@ fn prepare_sources_v1(
         .iter()
         .map(|mapping_v1| mapping_v1.child_fd_v1)
         .max()
-        .unwrap_or(2);
+        .unwrap_or(2)
+        .max(2);
     let mut next_source_v1 = highest_target_v1.checked_add(1).ok_or(
         ExplicitFdProcessErrorV1::InvalidChildDescriptor {
             child_fd_v1: highest_target_v1,

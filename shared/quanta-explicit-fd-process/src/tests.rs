@@ -261,6 +261,51 @@ fn stdio_round_trip_executes_immutable_custody_v1() {
 }
 
 #[test]
+fn output_files_replace_child_pipes_without_reopening_paths_v1() {
+    let shell_v1 = std::path::Path::new("/bin/sh");
+    let source_v1 = File::open(shell_v1).expect("open shell image");
+    let image_v1 = PinnedExecutableV1::try_pin_v1(&source_v1, &sha256_path_v1(shell_v1))
+        .expect("pin shell image");
+    let stdout_v1 = tempfile::NamedTempFile::new().expect("owned stdout");
+    let stderr_v1 = tempfile::NamedTempFile::new().expect("owned stderr");
+    let read_only_v1 = File::open(stderr_v1.path()).expect("read-only stderr alias");
+    let request_v1 = || {
+        ExplicitFdSpawnRequestV1::try_new_v1(
+            &image_v1,
+            ["/bin/sh", "-c", "printf stdout; printf stderr >&2"],
+            std::iter::empty::<(&str, &str)>(),
+        )
+        .expect("prepare output helper")
+    };
+    assert!(matches!(
+        request_v1().with_child_output_file_v1(read_only_v1.as_fd(), libc::STDERR_FILENO),
+        Err(ExplicitFdProcessErrorV1::InvalidChildOutputFileDescriptor)
+    ));
+    assert!(matches!(
+        request_v1().with_child_output_file_v1(stderr_v1.as_file().as_fd(), libc::STDIN_FILENO),
+        Err(ExplicitFdProcessErrorV1::InvalidChildDescriptor { .. })
+    ));
+    let mut child_v1 = request_v1()
+        .with_child_output_file_v1(stdout_v1.as_file().as_fd(), libc::STDOUT_FILENO)
+        .expect("redirect stdout")
+        .with_child_output_file_v1(stderr_v1.as_file().as_fd(), libc::STDERR_FILENO)
+        .expect("redirect stderr")
+        .spawn_v1()
+        .expect("spawn output helper");
+    assert!(child_v1.take_stdout_v1().is_none());
+    assert!(child_v1.take_stderr_v1().is_none());
+    assert!(child_v1.wait_v1().expect("reap output helper").success());
+    assert_eq!(
+        std::fs::read(stdout_v1.path()).expect("read stdout"),
+        b"stdout"
+    );
+    assert_eq!(
+        std::fs::read(stderr_v1.path()).expect("read stderr"),
+        b"stderr"
+    );
+}
+
+#[test]
 fn in_place_source_overwrite_cannot_change_pinned_executable_v1() {
     let source_v1 = tempfile::NamedTempFile::new().expect("temporary executable");
     std::fs::copy(current_test_executable_path_v1(), source_v1.path())

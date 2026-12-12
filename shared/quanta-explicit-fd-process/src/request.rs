@@ -7,7 +7,7 @@ use crate::{
     PinnedWorkingDirectoryV1,
 };
 use std::ffi::{CStr, CString, OsStr};
-use std::os::fd::{BorrowedFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 
 const FIRST_CHILD_EXTRA_FD_V1: RawFd = 3;
@@ -271,6 +271,7 @@ pub(crate) enum ChildMappingSourceV1<'fd> {
     Pipe(BorrowedFd<'fd>),
     UnixDatagram(BorrowedFd<'fd>),
     RetainedRegularFile(BorrowedFd<'fd>),
+    OutputFile(BorrowedFd<'fd>),
 }
 
 #[derive(Debug)]
@@ -457,6 +458,27 @@ impl<'fd> ExplicitFdSpawnRequestV1<'fd> {
         Ok(self)
     }
 
+    /// Routes stdout or stderr to a caller-owned, writable file descriptor.
+    /// The source remains CLOEXEC and the corresponding child pipe is absent.
+    pub fn with_child_output_file_v1(
+        mut self,
+        file_v1: BorrowedFd<'fd>,
+        child_fd_v1: RawFd,
+    ) -> Result<Self, ExplicitFdProcessErrorV1> {
+        if !matches!(child_fd_v1, libc::STDOUT_FILENO | libc::STDERR_FILENO) {
+            return Err(ExplicitFdProcessErrorV1::InvalidChildDescriptor { child_fd_v1 });
+        }
+        reject_duplicate_child_fd_v1(&self.mappings_v1, child_fd_v1)?;
+        validate_child_output_file_v1(file_v1)?;
+        self.mappings_v1.push(ChildFdMappingV1 {
+            source_v1: ChildMappingSourceV1::OutputFile(file_v1),
+            child_fd_v1,
+        });
+        self.mappings_v1
+            .sort_by_key(|mapping_v1| mapping_v1.child_fd_v1);
+        Ok(self)
+    }
+
     pub fn spawn_v1(self) -> Result<ExplicitFdChildV1, ExplicitFdProcessErrorV1> {
         if let Some(working_directory_v1) = self.working_directory_v1 {
             working_directory_v1.verify_v1()?;
@@ -475,10 +497,25 @@ impl<'fd> ExplicitFdSpawnRequestV1<'fd> {
                         ExplicitFdProcessErrorV1::InvalidRetainedRegularFileDescriptor
                     })?;
                 }
+                ChildMappingSourceV1::OutputFile(file_v1) => {
+                    validate_child_output_file_v1(*file_v1)?;
+                }
                 _ => {}
             }
         }
-        ExplicitFdChildV1::from_spawned_v1(platform::spawn_v1(&self))
+        let mut child_v1 = ExplicitFdChildV1::from_spawned_v1(platform::spawn_v1(&self))?;
+        for mapping_v1 in &self.mappings_v1 {
+            match (&mapping_v1.source_v1, mapping_v1.child_fd_v1) {
+                (ChildMappingSourceV1::OutputFile(_), libc::STDOUT_FILENO) => {
+                    drop(child_v1.take_stdout_v1());
+                }
+                (ChildMappingSourceV1::OutputFile(_), libc::STDERR_FILENO) => {
+                    drop(child_v1.take_stderr_v1());
+                }
+                _ => {}
+            }
+        }
+        Ok(child_v1)
     }
 
     pub(crate) fn mapping_source_descriptor_v1<'mapping>(
@@ -489,6 +526,7 @@ impl<'fd> ExplicitFdSpawnRequestV1<'fd> {
             ChildMappingSourceV1::Pipe(pipe_v1) => *pipe_v1,
             ChildMappingSourceV1::UnixDatagram(socket_v1) => *socket_v1,
             ChildMappingSourceV1::RetainedRegularFile(file_v1) => *file_v1,
+            ChildMappingSourceV1::OutputFile(file_v1) => *file_v1,
         }
     }
 }
@@ -500,11 +538,35 @@ fn validate_new_child_fd_v1(
     if child_fd_v1 < FIRST_CHILD_EXTRA_FD_V1 {
         return Err(ExplicitFdProcessErrorV1::InvalidChildDescriptor { child_fd_v1 });
     }
+    reject_duplicate_child_fd_v1(mappings_v1, child_fd_v1)
+}
+
+fn reject_duplicate_child_fd_v1(
+    mappings_v1: &[ChildFdMappingV1<'_>],
+    child_fd_v1: RawFd,
+) -> Result<(), ExplicitFdProcessErrorV1> {
     if mappings_v1
         .iter()
         .any(|existing_v1| existing_v1.child_fd_v1 == child_fd_v1)
     {
         return Err(ExplicitFdProcessErrorV1::DuplicateChildDescriptor { child_fd_v1 });
+    }
+    Ok(())
+}
+
+fn validate_child_output_file_v1(file_v1: BorrowedFd<'_>) -> Result<(), ExplicitFdProcessErrorV1> {
+    if !platform::descriptor_is_cloexec_v1(file_v1)? {
+        return Err(ExplicitFdProcessErrorV1::SourceDescriptorNotCloseOnExec);
+    }
+    let identity_v1 = platform::descriptor_identity_v1(file_v1)?;
+    let file_type_v1 = u64::from(identity_v1.mode_v1) & u64::from(libc::S_IFMT);
+    // SAFETY: F_GETFL reads flags from the live borrowed file descriptor.
+    let flags_v1 = unsafe { libc::fcntl(file_v1.as_raw_fd(), libc::F_GETFL) };
+    if flags_v1 < 0
+        || (!identity_v1.regular_file_v1 && file_type_v1 != u64::from(libc::S_IFCHR))
+        || !matches!(flags_v1 & libc::O_ACCMODE, libc::O_WRONLY | libc::O_RDWR)
+    {
+        return Err(ExplicitFdProcessErrorV1::InvalidChildOutputFileDescriptor);
     }
     Ok(())
 }

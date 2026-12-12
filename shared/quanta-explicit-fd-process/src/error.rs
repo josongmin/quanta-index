@@ -12,6 +12,7 @@ pub enum ExplicitFdProcessErrorV1 {
     InvalidChildPipeDescriptor,
     InvalidChildUnixDatagramDescriptor,
     InvalidRetainedRegularFileDescriptor,
+    InvalidChildOutputFileDescriptor,
     InvalidInheritedDescriptor,
     InvalidInheritedUnixDatagramDescriptor,
     InvalidInheritedUnixStreamDescriptor,
@@ -126,6 +127,9 @@ impl ExplicitFdProcessErrorV1 {
             ),
             Self::InvalidRetainedRegularFileDescriptor => {
                 Some("retained child mapping source must be a read-write regular file")
+            }
+            Self::InvalidChildOutputFileDescriptor => {
+                Some("child output source must be a writable regular file or character device")
             }
             _ => None,
         }

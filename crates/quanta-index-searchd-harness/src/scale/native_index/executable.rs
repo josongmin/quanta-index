@@ -1,19 +1,25 @@
 //! Bind repeated daemon launches to one observed path and file content.
-//! Linux commands also launch the sealed bytes retained at capture.
+//! Linux and macOS commands launch the immutable bytes retained at capture.
 
+#[cfg(not(target_os = "macos"))]
+use std::process::Command;
+#[cfg(target_os = "macos")]
+use std::{ffi::OsString, os::fd::AsFd as _};
 use std::{
     fs::{self, File, Metadata, OpenOptions},
     io::Read as _,
     os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
-    process::Command,
 };
 
+#[cfg(not(target_os = "macos"))]
 use crate::product_xfs::ProductXfsProfile;
 use anyhow::{Context as _, Result, ensure};
 use nix::fcntl::OFlag;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use quanta_explicit_fd_process::PinnedExecutableV1;
+#[cfg(target_os = "macos")]
+use quanta_explicit_fd_process::{ExplicitFdChildV1, ExplicitFdSpawnRequestV1};
 use sha2::{Digest as _, Sha256};
 
 const HASH_BUFFER_BYTES: usize = 8 * 1024;
@@ -148,7 +154,7 @@ fn snapshot(path: &Path) -> Result<(Snapshot, File)> {
 pub(super) struct NativeExecutable {
     path: PathBuf,
     initial: Snapshot,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     image: PinnedExecutableV1,
 }
 
@@ -159,7 +165,7 @@ impl NativeExecutable {
             "native daemon executable path must be absolute"
         );
         let (initial, source) = snapshot(path)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let image = {
             let image = PinnedExecutableV1::try_pin_v1(&source, &initial.sha256)
                 .context("pin native daemon executable")?;
@@ -170,12 +176,12 @@ impl NativeExecutable {
             );
             image
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         drop(source);
         Ok(Self {
             path: path.to_path_buf(),
             initial,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             image,
         })
     }
@@ -201,6 +207,7 @@ impl NativeExecutable {
         Ok(())
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub(super) fn command(&self, sqlite_temp: Option<&Path>) -> Result<Command> {
         #[cfg(target_os = "linux")]
         let path = Path::new("/proc/self/fd/0");
@@ -222,6 +229,24 @@ impl NativeExecutable {
         Ok(command)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn spawn_macos(
+        &self,
+        arguments: &[OsString],
+        stderr: &File,
+    ) -> Result<ExplicitFdChildV1> {
+        let stdout = OpenOptions::new().write(true).open("/dev/null")?;
+        let argv =
+            std::iter::once(self.path.as_os_str()).chain(arguments.iter().map(OsString::as_os_str));
+        let mut child =
+            ExplicitFdSpawnRequestV1::try_new_v1(&self.image, argv, std::env::vars_os())?
+                .with_child_output_file_v1(stdout.as_fd(), nix::libc::STDOUT_FILENO)?
+                .with_child_output_file_v1(stderr.as_fd(), nix::libc::STDERR_FILENO)?
+                .spawn_v1()?;
+        drop(child.take_stdin_v1());
+        Ok(child)
+    }
+
     pub(super) fn writer_preflight(&self, config: &Path, sqlite_temp: &Path) -> Result<()> {
         ensure!(
             config.is_absolute() && sqlite_temp.is_absolute(),
@@ -233,7 +258,11 @@ impl NativeExecutable {
         {
             ProductXfsProfile::preflight_command(self.command(Some(sqlite_temp))?, config)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        {
+            anyhow::bail!("Native writer preflight requires Linux XFS StateRoot quota");
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             ProductXfsProfile::preflight(&self.path, config, sqlite_temp)
         }
@@ -325,6 +354,35 @@ fi
             String::from_utf8(xfs.stdout)?,
             format!("captured\n{limit}\n{limit}\n")
         );
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_spawn_uses_captured_image_and_file_backed_stderr() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("daemon");
+        executable(&path, b"#!/bin/sh\nprintf 'captured\\n' >&2\nexit 23\n")?;
+        let captured = NativeExecutable::capture(&path)?;
+        let replacement = directory.path().join("replacement");
+        executable(&replacement, b"#!/bin/sh\nprintf 'foreign\\n' >&2\n")?;
+        fs::rename(replacement, &path)?;
+        let stderr = directory.path().join("daemon.stderr");
+        let output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&stderr)?;
+        let held_stderr = directory.path().join("held.stderr");
+        fs::rename(&stderr, &held_stderr)?;
+        fs::write(&stderr, b"foreign stderr")?;
+
+        assert!(captured.verify().is_err());
+        let mut child = captured.spawn_macos(&[], &output)?;
+        assert!(child.take_stdout_v1().is_none());
+        assert!(child.take_stderr_v1().is_none());
+        assert_eq!(child.wait_v1()?.code(), Some(23));
+        assert_eq!(fs::read(&held_stderr)?, b"captured\n");
+        assert_eq!(fs::read(&stderr)?, b"foreign stderr");
         Ok(())
     }
 

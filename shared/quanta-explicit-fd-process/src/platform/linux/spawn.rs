@@ -380,7 +380,8 @@ impl ChildSourcesV1 {
             .iter()
             .map(|mapping_v1| mapping_v1.child_fd_v1)
             .max()
-            .unwrap_or(libc::STDERR_FILENO);
+            .unwrap_or(libc::STDERR_FILENO)
+            .max(libc::STDERR_FILENO);
         let mut cursor_v1 = DuplicateCursorV1::try_new_v1(highest_target_v1)?;
         let executable_v1 = cursor_v1.duplicate_v1(
             request_v1
