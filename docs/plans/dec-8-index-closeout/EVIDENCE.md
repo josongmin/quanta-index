@@ -2,13 +2,19 @@
 
 [남은 작업](REMAINING.md) · [Prepared ADR](../../adr/NOV-23-001-repomap-retirement-and-source-custody.md#dec8-prepared-product-custody). 판정은 영수증에 고정된 소스·입력에 귀속한다.
 
+<a id="dec14-watch-checkpoint-handoff"></a>
+
+## 12월 14일 · 보호 Watch TargetedV6 인계
+
+S 작업본의 `prepare_cold_v11`은 원 저널 Q target과 실제 Source 영수증을 대조하고, 복원 Writer·`TerminalPending`을 기존 TargetedV6 intent 작성기에 인계한다. 현재 제품의 SDK warm·Native V17 재개는 기존 SDK retained warm 경로로 들어간다. 같은 Original의 완료된 재계산·Source 영수증·보유 저널을 새 Cold Changed 경로에 공급하고, 첫 QMP/V9 전 ItemIndex 복원과 V9 Preparing 재개를 연결해야 한다. Rust 컴파일과 새 PID 본문은 **NOT_RUN**이다. [SDK 재개 호출](../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-runtime-executor/src/client/indexing_api/workspace_invalidator_factory/native_watch_cold_recovery_v11.rs#L534) · [S 코드와 수락](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-watch-open-code)
+
 <a id="dec14-code-intake-readback"></a>
 
 ## 12월 14일 · 실제 게시본과 현재 호출 대조
 
-- **D02.** Q `1ad837330d1a`를 `e8f6c41c40ab`의 직접 자식으로 원격 `main`에 게시했다. 검증 동결 `5c141a43d917`의 소유 소스 4/4를 포함한다. 게시 lock `3a8b410f`는 동결 lock `f28b710d`와 다르다. S 로컬 `main`의 `e726b48b5fc`가 `4bfdb0c0c3a` 위에 모듈 선언·retained axes·semantic loan 구현 세 경로를 합류시켰다. S 로컬 `main`은 `4a6bf1d8ce7`에서 이 Q SHA를 고정했다. S 원격 공개와 hosted 컴파일·제품 검증은 대기이며 실행은 **NOT_RUN**이다. [S checkout pin](../../../../semantica-codegraph-v2/tools/ci/contracts/external-rust-workspaces-v1.toml) · [D02 결과와 동결](#d02-central-linux)
-- **R01 Watch.** S stage의 Runtime에는 `settle_reopened_installed_watch_v11` 정의가 있다. 현재 Rust 호출부에서 이 함수의 SDK warm·Native V17 호출을 확인하지 못했다. SDK는 현재 visible Writer pin·signed ACK8을 읽고, Native는 Source 인증 뒤 기존 Product V4로 진입한다. 다음 변경은 이 두 진입에서 같은 원 Writer를 복원하고 `TerminalPending`을 기존 TargetedV6에 넘기는 일이다. 첫 QMP/V9 전에는 ItemIndex 입력을 복원해야 한다. 제품 본문 **NOT_RUN**. [Runtime 복원](../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime/src/coordination/change_event_recompute_invalidator/incremental_rail/native_delta_v3/installed_watch_replay_v11.rs#L35) · [두 호출과 검증](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-watch-open-code)
-- **M23.** 현재 Final의 V183 프로필은 관계 0행을 기대한다. Runtime의 constructor result-link 분기는 V142·lambda만 처리한다. index의 발행자 진단이 `MemberRefused`의 위치를 좁히는 데 필요하며, 최초 거절 분기와 수리는 기존 제품 결과에서 확정되지 않았다. [Final 계약과 기존 종단](#dec13-action-reconciliation)
+- **D02.** Q `1ad837330d1a`를 `e8f6c41c40ab`의 직접 자식으로 원격 `main`에 게시했다. 검증 동결 `5c141a43d917`의 소유 소스 4/4를 포함한다. 게시 lock `3a8b410f`는 동결 lock `f28b710d`와 다르다. S 로컬 `main`의 `e726b48b5fc`가 `4bfdb0c0c3a` 위에 모듈 선언·retained axes·semantic loan 구현 세 경로를 합류시켰다. S 로컬 `main`은 `4a6bf1d8ce7`에서 이 Q SHA를 고정했다. S 원격 공개는 **BLOCKED**다. 원격 `b7399f2fd383`의 다음 커밋 `34eaac7443c0`에 게시 품질 영수증이 없다. 현재 핀의 hosted 컴파일·제품 검증은 **NOT_RUN**이다. [S 게시 계약](../../../../semantica-codegraph-v2/tools/shared-main/README.md#exact-head-commit-guard) · [S checkout pin](../../../../semantica-codegraph-v2/tools/ci/contracts/external-rust-workspaces-v1.toml) · [D02 결과와 동결](#d02-central-linux)
+- **R01 Watch.** [TargetedV6 인계와 남은 제품 호출](#dec14-watch-checkpoint-handoff).
+- **M23.** S 작업본에서 첫 공개 DFG와 Native PTA 파일 배치가 같은 V183 생성자 관계 linker로 이어진다. Native의 파일 배치는 모든 멤버 ordinal을 순회하고 Final의 결과 링크를 읽는다. 이 변경의 제품 실행은 **NOT_RUN**이다. 기존 `72c70742`의 `MemberRefused`는 `issue`에서 발생했고 거절 단계·멤버 ordinal과 새 PID 조회는 현행 소스에서 확인을 기다린다. [첫 공개 DFG](../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime-analysis/src/queries/intraprocedural/dfg_query/original_producer_v3/java_mixed_span_preparation_v142.rs#L751) · [Native 파일 배치](../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime-analysis/src/queries/pta/precise_query/extraction_solve/worker_cfg_dfg_file_batch_builder/original_source_batch_consumer_v4.rs#L158) · [기존 종단](#dec13-action-reconciliation)
 - **I02.** CodeSearch의 `symbol:` 거절에 Legacy Symbol 경로임을 명시하고 기존 오류 회귀의 안내 문자열 검사를 강화했다. `rustfmt --check`와 `git diff --check`는 통과했다. `./scripts/cargow --lane test-workspace-lane test --locked --offline -p quanta-index-contract --lib native_lowering_refuses_modes_without_a_native_plan`은 호스트 고부하에서 Contract 컴파일 중 중단했다. wrapper exit 126, 테스트 본문 **NOT_RUN**. 공유 lock 반환과 해당 Cargo·rustc 종료를 확인했다. [실제 소비자](../nov-24-native-enhancement/tickets/I02-symbol-definitions.md#현황)
 
 <a id="dec14-protected-text-renewal"></a>
