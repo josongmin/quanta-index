@@ -12,6 +12,18 @@ Dated sections describe their then-current paths. The Oct-22 epics own full-prod
 
 ## Historical record recovery
 
+<a id="dec14-dec8-remaining-history"></a>
+
+### 2026-12-14 Dec 8 작업 원장 원문
+
+정리 직전 작업본의 345줄은 미커밋 변경까지 포함해 보관했다. [보관 원문](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/retired-plans/docs/plans/dec-8-index-closeout/REMAINING-2026-12-14.md) · [현행 잔여 작업](plans/dec-8-index-closeout/REMAINING.md) · [검증 근거](plans/dec-8-index-closeout/EVIDENCE.md)
+
+작업본 SHA-256은 `1eb588b33c15fd5b88718d9fc4a985a89f17ad2f3a31e0a5a3f356936b4a5921`이다. 추적되었던 이전 버전도 Git에서 조회할 수 있다.
+
+```sh
+git show 1f549fc5b940648327d15a2570516c4f7cd81d67:docs/plans/dec-8-index-closeout/REMAINING.md
+```
+
 <a id="dec8-packet-compaction"></a>
 
 ### 2026-12-11 Dec 8 문서 압축
