@@ -8,6 +8,8 @@
 
 S 로컬 `main`의 `b2b74b3ca19`는 복구된 물리 Input이 Native V17·SDK warm 게시까지 동일한지 검사한다. `635c0a5909c`는 Source CAS 전 실제 prepared Input의 원 인스턴스를 기존 Watch replay의 V12 형식으로 보존한다. 재시작은 원 인스턴스·InputChangeset·저널 V4 계보와 snapshot의 결속으로 원 영수증을 재검증한다. 기존 V11 레코드는 판독할 수 있고 V12가 같은 intent의 기존 파일을 덮어쓰지 않는다. 새 PID에서 실제 재계산 결과·현재 물리 Input과 보유 저널을 `prepare_cold_v11`로 넘기는 SDK warm·Native V17 호출이 남았다. Rust 컴파일과 새 PID 본문은 **NOT_RUN**이다. [Source CAS 전 보존](../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime/src/coordination/incremental_publication_runtime_v1/recovered_prepared_source_transaction_v1/native_watch_visibility_v11.rs#L63) · [원 영수증 재검증](../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime/src/coordination/change_event_recompute_invalidator/native_watch_source_v11/cold_replay_request_v11.rs#L294) · [제품 코드와 수락](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-watch-open-code)
 
+**TargetedV6 기록 뒤 종료.** 설치 Watch 입구는 현재 정확한 predecessor를 요구하고, TargetedV6 파일은 Runtime terminal 정산 전에 내구화된다. 파일 기록 뒤 ACK 또는 RepoState 게시 전에 중단된 재시작은 원 signed TargetedV6 의도와 Writer·Source를 대조해 같은 successor로 입장해야 한다. 이 절체는 **NOT_RUN**이다. [predecessor 입장](../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime/src/coordination/change_event_recompute_invalidator/core_invalidator/native_cold_changed_v11/installed_dispatch_v11.rs#L173) · [물리 기록과 terminal 정산 순서](../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime/src/coordination/change_event_recompute_invalidator/core_invalidator/native_changed_final_state_v11/checkpoint_v11.rs#L729)
+
 <a id="dec14-code-intake-readback"></a>
 
 ## 12월 14일 · 실제 게시본과 현재 호출 대조
