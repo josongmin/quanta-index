@@ -9,8 +9,6 @@
 | 담당 | 남은 변경 | 다음 확인 |
 | --- | --- | --- |
 | **R01/12·13/16 · 보호 Watch** | S Cold Changed 작성기는 복원 Writer와 `TerminalPending`을 기존 TargetedV6에 인계한다. SDK warm·Native V17은 pending Writer의 Workspace 체크포인트를 거절한다. 두 제품 진입에서 같은 Original 재계산 결과·실제 Source 영수증·보유 저널을 Cold Changed에 공급하는 호출이 남았다. 첫 QMP/V9 전 Runtime은 원 저널을 확인해 기존 로컬 rearm과 ItemIndex 수집기를 호출한다. SDK warm·Native V17에서 원 유료 입력을 전달한 뒤 두 중단점을 수락해야 한다. | SDK·Native V17 두 진입에서 동일 attempt·SourceCut으로 ACK8 1회, 추가 Stage·Submit·Source CAS 0회. Q가 이미 Published면 Resume도 0회. [소유 경계](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-watch-open-code) |
-| **15 · D02 S hosted** | Q 원격 `main`에 `1ad837330`, S 로컬 `main`에 남은 Watch 의존 3경로 `e726b48b5fc`가 합류했다. S 로컬 `main`은 `4a6bf1d8ce7`에서 이 Q SHA를 고정했다. | S/Q/G와 네 lock을 결속해 기존 hosted 검증에서 확인한다. 승인 설치와 S 원격 공개는 [D02 수락](#independent-full)을 따른다. |
-| **T07 · M23 Original Java** | V183 작업본은 첫 공개 DFG와 Native PTA 파일 배치에서 공용 linker를 사용한다. 소유 변경을 합류시키고 최종 소스의 첫 `MemberRefused` 단계·멤버 ordinal을 기존 검증에서 확인한다. | 기존 `72c707424e5ddc1b25e401f07f2ebe46`의 후계에서 `issue` 성공 뒤 새 PID의 같은 snapshot·HEAD와 첫 공개 조회를 확인한다. [T07 수락](../../../../semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/tickets/07-java-source-relations-formals.md) · [코드 대조](EVIDENCE.md#dec14-code-intake-readback) |
 | **I02 · 심볼 정의** | S generation-bound 검색·SCV2 fusion과 Q SDK·CLI가 사용하는 Legacy Symbol의 대체 또는 유지 여부를 결정한다. Native 제공을 선택하면 정의 범위와 Source 신원을 생산자부터 연결한다. | [실제 소비자와 선택지](../nov-24-native-enhancement/tickets/I02-symbol-definitions.md) |
 
 <a id="installation-approval"></a><a id="외부-입력검증"></a><a id="prepared-publication"></a><a id="source-issuer"></a><a id="r04-installation-plan"></a><a id="r04-lane-closeout"></a><a id="r04-pending-source-cut"></a><a id="r02-open-acceptance"></a><a id="prepared-contract"></a><a id="구현연결"></a>
@@ -65,6 +63,7 @@
 | 담당 | 아직 필요한 판정 |
 | --- | --- |
 | <a id="independent-ack8"></a> **D01 승인 절체** | 승인 설치의 같은 P07·lease와 current/previous 서명 예약으로 FD7 원 배타 잠금·FD8, rename 전 외래 권위 거절 및 rename 뒤 같은 journal/witness 정산을 확인한다. [기존 판정](EVIDENCE.md#d01-current-verification) · [원 잠금 범위](EVIDENCE.md#recovery-original-linux-flock) |
+| **T07 · M23 Original Java** | S 로컬 `main` `d839802cda9`에 발행 수리가 합류했다. 기존 `72c707424e5ddc1b25e401f07f2ebe46`의 후계에서 `issue` 성공 뒤 같은 snapshot·HEAD의 새 PID 첫 공개 MayAlias를 확인한다. 실패 시 기존 파일·멤버 ordinal과 최초 거절 단계를 확인한다. 제품 본문 **NOT_RUN**. [수리 근거](EVIDENCE.md#dec14-code-intake-readback) |
 | <a id="java-validation"></a> **Java · R11, Bank, paid owner** | R11 후계는 E0277·본문 0건이다. S의 retained taint scratch 수리를 원 동결에 결속한 `141c86e3624`에서 기존 SDK exact를 판정한다. Bank는 G 선언·물리 공급자 불일치를 해소한 뒤 map → 같은 동결 pending-header → 14 paid owner 원 10개 순서다. [기존 요청](../../../../semantica-codegraph-v2/docs/bugbash/dec-4-07-java-relations-final/validation.md#r11-central-plan) · [Bank 공급](EVIDENCE.md#bank-archive-content-replay) |
 | **R12 Runtime4** | 기존 Solver 후계의 AttrLoad·mixed call/return을 같은 Runtime 4개 본문에서 확인한다. [기존 요청과 동결](EVIDENCE.md#r12-runtime4-g3-terminal) |
 | <a id="semantic-validation"></a><a id="dec07-e07-current-code"></a><a id="dec06-e07-audit"></a> **R09 / E07 Semantic·4K** | 독립 Lance 회귀, 같은 후보·기존 B 실행기의 ANN4K → Product4K Off, vendor 종료·grant 반환·RSS 상한·두 번째 재시작을 확인한다. macOS W2 Off는 quiet-host, Linux 4K는 승인 ELF·XFS project·verifier·quota·writer lease가 필요하다. [기존 요청과 범위](EVIDENCE.md#semantic-exacts) |
