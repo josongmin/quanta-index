@@ -6,7 +6,7 @@
 
 ## 12월 14일 · 보호 Watch TargetedV6 인계
 
-S 작업본의 `prepare_cold_v11`은 원 저널 Q target과 실제 Source 영수증을 대조하고, 복원 Writer·`TerminalPending`을 기존 TargetedV6 intent 작성기에 인계한다. 현재 제품의 SDK warm·Native V17 재개는 기존 SDK retained warm 경로로 들어간다. 같은 Original의 완료된 재계산·Source 영수증·보유 저널을 새 Cold Changed 경로에 공급하고, 첫 QMP/V9 전 ItemIndex 복원과 V9 Preparing 재개를 연결해야 한다. Rust 컴파일과 새 PID 본문은 **NOT_RUN**이다. [SDK 재개 호출](../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-runtime-executor/src/client/indexing_api/workspace_invalidator_factory/native_watch_cold_recovery_v11.rs#L534) · [S 코드와 수락](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-watch-open-code)
+S 로컬 `main` `b2b74b3ca19`는 Native V17과 SDK warm에서 복구된 물리 Input이 실제 게시까지 동일한지 대조한다. 공유 Runtime 작업본에는 로컬 V9 재개, 첫 V9 전 ItemIndex 재수집, 보유 저널을 사용하는 TargetedV6 인계가 있다. 새 PID의 제품 진입은 **BLOCKED**다. 원 Runtime 영수증의 digest는 원 PID의 Input 인스턴스를 포함하고, Watch 내구 기록은 digest만 보존한다. 실제 복구 Input을 원 signed Writer에 결속하는 Source 증거와 같은 attempt의 완료된 재계산을 두 제품 호출에서 제공해야 한다. Rust 컴파일과 새 PID 본문은 **NOT_RUN**이다. [영수증 결속](../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime-kernel-contract/src/ports/input_cell_store/receipt_retention_v3.rs#L215) · [내구 저널](../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime/src/coordination/change_event_recompute_invalidator/workspace_publication_journal.rs#L1927) · [S 코드와 수락](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-watch-open-code)
 
 <a id="dec14-code-intake-readback"></a>
 

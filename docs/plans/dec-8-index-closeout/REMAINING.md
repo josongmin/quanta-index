@@ -8,7 +8,7 @@
 
 | 담당 | 남은 변경 | 다음 확인 |
 | --- | --- | --- |
-| **R01/12·13/16 · 보호 Watch** | S Cold Changed 작성기는 복원 Writer와 `TerminalPending`을 기존 TargetedV6에 인계한다. SDK warm·Native V17은 pending Writer의 Workspace 체크포인트를 거절한다. 두 제품 진입에서 같은 Original 재계산 결과·실제 Source 영수증·보유 저널을 Cold Changed에 공급하는 호출이 남았다. 첫 QMP/V9 전 Runtime은 원 저널을 확인해 기존 로컬 rearm과 ItemIndex 수집기를 호출한다. SDK warm·Native V17에서 원 유료 입력을 전달한 뒤 두 중단점을 수락해야 한다. | SDK·Native V17 두 진입에서 동일 attempt·SourceCut으로 ACK8 1회, 추가 Stage·Submit·Source CAS 0회. Q가 이미 Published면 Resume도 0회. [소유 경계](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-watch-open-code) |
+| **R01/12·13/16 · 보호 Watch** | 물리 Input 동일성 검사 `b2b74b3ca19`는 S 로컬 `main`에 합류했다. 새 PID의 복구 Input을 원 signed Writer에 결속하는 Source 증거와 동일 attempt의 재계산 결과·보유 저널을 SDK warm·Native V17에서 Cold Changed로 전달해야 한다. [제품 경계](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-watch-open-code) | SDK·Native V17 두 진입에서 동일 attempt·SourceCut으로 ACK8 1회, 추가 Stage·Submit·Source CAS 0회. Q가 이미 Published면 Resume도 0회. [소유 경계](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-watch-open-code) |
 | **I02 · 심볼 정의** | S generation-bound 검색·SCV2 fusion과 Q SDK·CLI가 사용하는 Legacy Symbol의 대체 또는 유지 여부를 결정한다. Native 제공을 선택하면 정의 범위와 Source 신원을 생산자부터 연결한다. | [실제 소비자와 선택지](../nov-24-native-enhancement/tickets/I02-symbol-definitions.md) |
 
 <a id="installation-approval"></a><a id="외부-입력검증"></a><a id="prepared-publication"></a><a id="source-issuer"></a><a id="r04-installation-plan"></a><a id="r04-lane-closeout"></a><a id="r04-pending-source-cut"></a><a id="r02-open-acceptance"></a><a id="prepared-contract"></a><a id="구현연결"></a>
