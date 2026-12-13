@@ -24,8 +24,6 @@ Dated sections describe their then-current paths. The Oct-22 epics own full-prod
 git show 1f549fc5b940648327d15a2570516c4f7cd81d67:docs/plans/dec-8-index-closeout/REMAINING.md
 ```
 
-<a id="dec8-packet-compaction"></a>
-
 ### 2026-12-11 Dec 8 문서 압축
 
 [남은 작업](plans/dec-8-index-closeout/REMAINING.md) · [Prepared ADR](adr/NOV-23-001-repomap-retirement-and-source-custody.md#dec8-prepared-product-custody) · [S Source ADR](../../semantica-codegraph-v2/docs/adr/ADR-0066-index-access-keeps-source-and-completion-authority.md#complete-source-observation)
