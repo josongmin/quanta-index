@@ -34,6 +34,7 @@ use super::{AdmittedNativePublicationReply, NativeUdsClient, NativeUdsError};
 mod prepared_source_inputs_v1;
 pub use prepared_source_inputs_v1::{
     NativePreparedSourceProductInputV1, NativePreparedSourceProductRefsV1,
+    NativePreparedStructuralPredecessorV1,
 };
 
 const MAX_PROJECTION_OBJECT_BYTES: usize = 16 * 1024 * 1024;

@@ -1826,6 +1826,19 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
                 Stage::Certificate { certificate } => {
                     projection::stage_private_projection_certificate_v1(certificate, context)
                 }
+                Stage::RetainStructuralOwnerV1 {
+                    target_source,
+                    scope,
+                    predecessor_view,
+                    predecessor_scope,
+                    source_owner,
+                } => self.retain_pending_structural_owner_v1(
+                    context,
+                    immutable_request,
+                    (*predecessor_view, predecessor_scope),
+                    (*target_source, scope),
+                    *source_owner,
+                ),
                 Stage::Owner {
                     target_source,
                     projection,
@@ -1870,6 +1883,108 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
                 }
             },
         )
+    }
+
+    fn retain_pending_structural_owner_v1(
+        &self,
+        context: &mut AttemptContext<'_>,
+        immutable_request: ObjectRef,
+        (predecessor_view, predecessor_scope): (
+            ViewRef,
+            &quanta_index_contract::native_protocol::NativeDslScopeV1,
+        ),
+        (target_source, target_scope): (
+            SourceCut,
+            &quanta_index_contract::native_protocol::NativeDslScopeV1,
+        ),
+        source_owner: OwnerKey,
+    ) -> Result<ObjectRef, IndexError> {
+        use quanta_index_contract::native_protocol::{
+            NATIVE_DSL_POLICY_V1, NATIVE_DSL_PRODUCER_V1, NATIVE_DSL_SCHEMA_V1, NativeDslKindV1,
+            native_dsl_file_owner_v1,
+        };
+        let operation = context.attempt.operation;
+        if source_owner.producer != operation.producer
+            || target_scope.repository != predecessor_scope.repository
+        {
+            return Err(IndexError::FenceLost);
+        }
+        let durable = self.operation_request(operation, context.budget)?;
+        if durable.key != operation
+            || durable.request != immutable_request
+            || durable.source_mode != SourceOperationMode::Advance
+        {
+            return Err(IndexError::FenceLost);
+        }
+        let request = self.load_request(durable, context.budget)?;
+        let transition = request
+            .kind
+            .source_transition_v1()
+            .ok_or(IndexError::FenceLost)?;
+        if request.operation != operation || request.expected_view != predecessor_view {
+            return Err(IndexError::FenceLost);
+        }
+        let predecessor = self.pin_view(
+            ViewSelection::Latest {
+                workspace: operation.workspace,
+                epoch: operation.epoch,
+            },
+            context.budget,
+        )?;
+        if predecessor.view().identity != predecessor_view
+            || predecessor.view().source != transition.expected_source
+        {
+            return Err(IndexError::Conflict);
+        }
+        let prior_projection = predecessor_scope.projection(NativeDslKindV1::Structural);
+        let (_, current) = self.read_projection_binding_from_ticket(
+            &predecessor,
+            prior_projection,
+            context.budget,
+        )?;
+        let prior = current.ok_or(IndexError::SnapshotUnavailable)?;
+        if prior.source != transition.expected_source
+            || prior.producer != NATIVE_DSL_PRODUCER_V1
+            || prior.schema != NATIVE_DSL_SCHEMA_V1
+            || prior.producer_policy != NATIVE_DSL_POLICY_V1
+        {
+            return Err(IndexError::FenceLost);
+        }
+        let owner = native_dsl_file_owner_v1(source_owner);
+        let object = context
+            .maps
+            .lookup_object(prior.owners, &owner_map_key(owner), context.budget)?
+            .ok_or(IndexError::FenceLost)?;
+        let old = projection::read_contribution(object, context)?;
+        let key = owner_map_key(source_owner);
+        let prior_source = context
+            .maps
+            .lookup_object(prior.source.owners, &key, context.budget)?;
+        let next_source = context
+            .maps
+            .lookup_object(target_source.owners, &key, context.budget)?;
+        if old.projection != prior_projection
+            || old.producer != NATIVE_DSL_PRODUCER_V1
+            || old.owner != owner
+            || old.source_owner != Some(source_owner)
+            || old.source.is_none()
+            || old.source != prior_source
+            || old.source != next_source
+            || old.output.is_none()
+        {
+            return Err(IndexError::FenceLost);
+        }
+        let retained = ProjectionOwnerContribution {
+            projection: target_scope.projection(NativeDslKindV1::Structural),
+            ..old
+        };
+        let payload = binding_metadata::encode_projection_owner(&retained, context.budget)?;
+        let reference = context.put(
+            &payload.bytes,
+            projection::contribution_children(retained).as_slice(),
+        )?;
+        predecessor.validate()?;
+        Ok(reference)
     }
 
     pub fn stage_projection_certificate(

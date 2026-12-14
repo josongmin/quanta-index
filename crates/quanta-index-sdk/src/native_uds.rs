@@ -56,7 +56,7 @@ mod dsl;
 pub use dsl::{
     NativeDslChangesV1, NativeDslFileChangeV1, NativeDslPublicationV1,
     NativePreparedSourceProductInputV1, NativePreparedSourceProductRefsV1,
-    SealedNativeDslRequestV1,
+    NativePreparedStructuralPredecessorV1, SealedNativeDslRequestV1,
 };
 mod operation_request_identity_v1;
 mod path_output_v1;
@@ -3716,6 +3716,7 @@ fn publication_response_matches_request(
             NativeIndexRequest::StagePrivateSourceProjectionV1 {
                 input:
                     NativePrivateSourceProjectionStageV1::Owner { .. }
+                    | NativePrivateSourceProjectionStageV1::RetainStructuralOwnerV1 { .. }
                     | NativePrivateSourceProjectionStageV1::Binding { .. },
                 ..
             },

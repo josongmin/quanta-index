@@ -766,12 +766,23 @@ pub enum NativePrivateSourceProjectionStageV1 {
     Certificate {
         certificate: ProjectionCertificate,
     },
+    /// Rebind an unchanged Structural file from the Pending request's exact
+    /// predecessor. Q resolves the old immutable contribution itself.
+    RetainStructuralOwnerV1 {
+        target_source: SourceCut,
+        scope: NativeDslScopeV1,
+        predecessor_view: ViewRef,
+        predecessor_scope: NativeDslScopeV1,
+        source_owner: OwnerKey,
+    },
 }
 quanta_index_contract_base::native_serde_enum!(NativePrivateSourceProjectionStageV1 {
     units {} newtypes {} records {
         Owner = 0 { target_source: SourceCut, projection: ProjectionId, producer: ProducerId,
             owner: OwnerKey, source_owner: Option<OwnerKey>, dependency_stamp: Digest, output: ObjectRef },
         Binding = 1 { certificate: ProjectionCertificate },
+        RetainStructuralOwnerV1 = 4 { target_source: SourceCut, scope: NativeDslScopeV1,
+            predecessor_view: ViewRef, predecessor_scope: NativeDslScopeV1, source_owner: OwnerKey },
         Reopen = 2 { target_source: SourceCut, projection: ProjectionId, binding: ObjectRef },
         Certificate = 3 { certificate: ProjectionCertificate },
     }

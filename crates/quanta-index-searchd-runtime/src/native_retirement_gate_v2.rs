@@ -322,6 +322,18 @@ impl NativeDispatcher {
                         }
                     }
                     Stage::Owner { projection, .. } => retirement.reject_projection(*projection)?,
+                    Stage::RetainStructuralOwnerV1 {
+                        scope,
+                        predecessor_scope,
+                        ..
+                    } => {
+                        use quanta_index_contract::native_protocol::NativeDslKindV1;
+                        retirement
+                            .reject_projection(scope.projection(NativeDslKindV1::Structural))?;
+                        retirement.reject_projection(
+                            predecessor_scope.projection(NativeDslKindV1::Structural),
+                        )?;
+                    }
                 }
             }
             NativeIndexRequest::StageProjectionCertificate { certificate, .. } => {

@@ -6,7 +6,7 @@ use quanta_index_contract::{
     PrivateProductCatalogRowsV1,
     index::{
         AttemptRef, Digest, IngressRef, ObjectRef, OperationKey, OwnerKey, OwnerMutation,
-        ProjectionCertificate, ProjectionId, SourceCut, StreamId,
+        ProjectionBinding, ProjectionCertificate, ProjectionId, SourceCut, StreamId, ViewRef,
     },
     native_protocol::{
         NATIVE_DSL_HEADER_OWNER_V1, NATIVE_DSL_POLICY_V1, NATIVE_DSL_PRODUCER_V1,
@@ -38,6 +38,12 @@ pub struct NativePreparedSourceProductInputV1<'a> {
 pub struct NativePreparedSourceProductRefsV1 {
     pub structural: ObjectRef,
     pub runtime_metadata: ObjectRef,
+}
+
+pub struct NativePreparedStructuralPredecessorV1<'a> {
+    pub view: ViewRef,
+    pub scope: &'a NativeDslScopeV1,
+    pub binding: ProjectionBinding,
 }
 
 /// Borrow the existing header wire without copying all Product families.
@@ -93,6 +99,122 @@ impl<P: AsRef<Path>> PrivateStageV1<'_, P> {
             owner,
             expected: None,
             next: Some(reference),
+        })
+    }
+
+    fn retained_owners<'a>(
+        &'a self,
+        scope: &'a NativeDslScopeV1,
+        predecessor: &'a NativePreparedStructuralPredecessorV1<'_>,
+    ) -> impl Iterator<Item = Result<OwnerMutation, NativeUdsError>> + 'a {
+        let (mut page, mut offset, mut after, mut done) = (
+            None::<super::AdmittedNativePublicationReply>,
+            0,
+            None,
+            false,
+        );
+        let mut read = move || loop {
+            if let Some(reply) = &page {
+                let NativeIndexResponse::ProducerProjectionOwnersV1(rows) = reply.response() else {
+                    return Err(protocol("Structural predecessor response changed"));
+                };
+                if let Some(row) = rows.rows().get(offset) {
+                    offset += 1;
+                    let Some(source_owner) = row.source_owner else {
+                        if row.owner == NATIVE_DSL_HEADER_OWNER_V1 && row.output.is_some() {
+                            continue;
+                        }
+                        return Err(protocol("Structural predecessor owner has no Source"));
+                    };
+                    if row.owner != native_dsl_file_owner_v1(source_owner)
+                        || row.output.is_none()
+                        || source_owner.producer != self.input.attempt.operation.producer
+                    {
+                        return Err(protocol("Structural predecessor file identity differs"));
+                    }
+                    if self
+                        .input
+                        .files
+                        .binary_search_by_key(&source_owner, |file| file.source_owner)
+                        .is_ok()
+                    {
+                        continue;
+                    }
+                    let next = self.stage(
+                        NativePrivateSourceProjectionStageV1::RetainStructuralOwnerV1 {
+                            target_source: self.input.next_source,
+                            scope: scope.clone(),
+                            predecessor_view: predecessor.view,
+                            predecessor_scope: predecessor.scope.clone(),
+                            source_owner,
+                        },
+                    )?;
+                    return Ok(Some(OwnerMutation {
+                        owner: row.owner,
+                        expected: None,
+                        next: Some(next),
+                    }));
+                }
+                after = rows.next_after();
+                if after.is_none() {
+                    return Ok(None);
+                }
+            }
+
+            // Keep one admitted page. Each retain request pins and verifies
+            // this exact predecessor before adding the output to Pending custody.
+            drop(page.take());
+            offset = 0;
+            let view = predecessor.view;
+            let projection = predecessor.binding.projection;
+            let producer = NATIVE_DSL_PRODUCER_V1;
+            let limit = 128;
+            let request = NativeIndexRequest::ListProducerProjectionOwnersV1 {
+                view,
+                projection,
+                producer,
+                after,
+                limit,
+            };
+            let reply = self.access.client.request_publication_admitted_ref(
+                &request,
+                self.access.budget,
+                self.access
+                    .memory
+                    .ok_or_else(|| protocol("Structural predecessor has no admission"))?,
+            )?;
+            match reply.response() {
+                NativeIndexResponse::ProducerProjectionOwnersV1(rows)
+                    if rows.binding == predecessor.binding
+                        && rows.matches_request(view, projection, producer, after, limit)
+                        && rows
+                            .rows()
+                            .windows(2)
+                            .all(|pair| pair[0].owner < pair[1].owner) =>
+                {
+                    page = Some(reply);
+                }
+                NativeIndexResponse::Error(error) => {
+                    return Err(NativeUdsError::Refused(error.clone()));
+                }
+                _ => return Err(protocol("Structural predecessor page differs")),
+            }
+        };
+        std::iter::from_fn(move || {
+            if done {
+                return None;
+            }
+            match read() {
+                Ok(Some(mutation)) => Some(Ok(mutation)),
+                Ok(None) => {
+                    done = true;
+                    None
+                }
+                Err(error) => {
+                    done = true;
+                    Some(Err(error))
+                }
+            }
         })
     }
 
@@ -180,6 +302,46 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
     ) -> Result<NativePreparedSourceProductRefsV1, NativeUdsError> {
+        self.prepare_source_product_inputs_with_predecessor_v1(input, None, budget, memory)
+    }
+
+    pub fn prepare_source_product_delta_inputs_admitted_v1(
+        &self,
+        input: &NativePreparedSourceProductInputV1<'_>,
+        predecessor: &NativePreparedStructuralPredecessorV1<'_>,
+        budget: &RequestBudgetV1,
+        memory: &MemoryScope,
+    ) -> Result<NativePreparedSourceProductRefsV1, NativeUdsError> {
+        if predecessor.scope.repository != input.header.pin.repo_id
+            || predecessor.binding.projection
+                != predecessor.scope.projection(NativeDslKindV1::Structural)
+            || predecessor.binding.producer != NATIVE_DSL_PRODUCER_V1
+            || predecessor.binding.schema != NATIVE_DSL_SCHEMA_V1
+            || predecessor.binding.producer_policy != NATIVE_DSL_POLICY_V1
+            || input
+                .files
+                .windows(2)
+                .any(|pair| pair[0].source_owner >= pair[1].source_owner)
+        {
+            return Err(protocol(
+                "invalid Structural DELTA predecessor or changed file roster",
+            ));
+        }
+        self.prepare_source_product_inputs_with_predecessor_v1(
+            input,
+            Some(predecessor),
+            budget,
+            memory,
+        )
+    }
+
+    fn prepare_source_product_inputs_with_predecessor_v1(
+        &self,
+        input: &NativePreparedSourceProductInputV1<'_>,
+        predecessor: Option<&NativePreparedStructuralPredecessorV1<'_>>,
+        budget: &RequestBudgetV1,
+        memory: &MemoryScope,
+    ) -> Result<NativePreparedSourceProductRefsV1, NativeUdsError> {
         if input.header.pin.repo_id != input.product.repo_id
             || input.header.pin.revision_id != input.product.revision_id
             || input.header.pin.manifest_generation != input.product.generation
@@ -242,8 +404,13 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                 )
             })
         });
-        let (structural, certificate) =
-            stage.binding(structural_id, std::iter::once(Ok(header)).chain(files))?;
+        let inherited = predecessor
+            .into_iter()
+            .flat_map(|prior| stage.retained_owners(&scope, prior));
+        let (structural, certificate) = stage.binding(
+            structural_id,
+            std::iter::once(Ok(header)).chain(files).chain(inherited),
+        )?;
         let certificate =
             stage.stage(NativePrivateSourceProjectionStageV1::Certificate { certificate })?;
         let metadata_id = scope.projection(NativeDslKindV1::RuntimeMetadata);
