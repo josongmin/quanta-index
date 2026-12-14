@@ -38,8 +38,8 @@ use quanta_index_lexical::native::{NativeTextMatchOrder, TextRankOrder};
 
 use crate::{
     native::{NativeDispatcher, plan_native_projected_text, plan_native_text},
-    native_reply::NativeReply,
     native_read_sessions::{TextMatchOrderKey, TextOrderKey},
+    native_reply::NativeReply,
     native_resources::{NativeClassScheduler, NativeResourceLedger},
     native_work_diagnostic::{
         self, ReadFailureRoute, ReadFailureStage, RetainedSearchTimer, SessionCustodyPart,
@@ -120,6 +120,7 @@ pub(super) fn dispatch(
             | NativeReadSessionRequest::SearchTextMatches { .. }
             | NativeReadSessionRequest::ReadDslRuntimeCatalogV1 { .. }
             | NativeReadSessionRequest::ReadDslStructuralChunksV1 { .. }
+            | NativeReadSessionRequest::ReadDslStructuralChunksV2 { .. }
             | NativeReadSessionRequest::SearchHistory { .. }
             | NativeReadSessionRequest::ReadHistoryCut { .. }
             | NativeReadSessionRequest::ReadHistoryGeneration { .. }
@@ -135,6 +136,7 @@ pub(super) fn dispatch(
             | NativeReadSessionRequest::SearchTextMatches { session, .. }
             | NativeReadSessionRequest::ReadDslRuntimeCatalogV1 { session, .. }
             | NativeReadSessionRequest::ReadDslStructuralChunksV1 { session, .. }
+            | NativeReadSessionRequest::ReadDslStructuralChunksV2 { session, .. }
             | NativeReadSessionRequest::SearchHistory { session, .. }
             | NativeReadSessionRequest::ReadHistoryCut { session, .. }
             | NativeReadSessionRequest::ReadHistoryGeneration { session, .. }
@@ -369,6 +371,21 @@ pub(super) fn dispatch(
                             dispatcher, ticket, attempt, session, &scope, after, &mut work,
                         )
                     }
+                    NativeReadSessionRequest::ReadDslStructuralChunksV2 { scope, after, .. } => {
+                        drop(control);
+                        let need = quanta_index_core::index::effort::ResourceNeed {
+                            provider_units: 0,
+                            ..dispatcher.interactive_need
+                        };
+                        timer.mark(ReadFailureStage::InteractiveAdmission);
+                        let reservation = dispatcher.interactive_scheduler
+                            .acquire_interactive_for_request(need, &work)?;
+                        work.bind_memory_scope(reservation.memory_scope());
+                        timer.mark(ReadFailureStage::QueryExecution);
+                        dsl::structural_chunks_page_v2(
+                            dispatcher, ticket, attempt, session, &scope, after, &mut work,
+                        )
+                    }
                     NativeReadSessionRequest::SearchHistory {
                         instance,
                         query,
@@ -573,7 +590,9 @@ pub(super) fn dispatch(
                 let selection = scope
                     .selection_v1()
                     .map_err(|_| IndexError::SnapshotUnavailable)?;
-                let identity = scope.open_scope_digest_v1().map_err(|_| IndexError::DigestConflict)?;
+                let identity = scope
+                    .open_scope_digest_v1()
+                    .map_err(|_| IndexError::DigestConflict)?;
                 NativeReadSessionReply::Status(sessions.open_scoped(
                     uid,
                     open_key,
@@ -584,9 +603,15 @@ pub(super) fn dispatch(
                 )?)
             }
             NativeReadSessionRequest::Renew { session, revision } => {
-                NativeReadSessionReply::Status(sessions.renew(uid, session, revision, &gate, |ticket| {
-                    dispatcher.verify_protected_structural_renewal_v1(uid, ticket, &mut work)
-                })?)
+                NativeReadSessionReply::Status(sessions.renew(
+                    uid,
+                    session,
+                    revision,
+                    &gate,
+                    |ticket| {
+                        dispatcher.verify_protected_structural_renewal_v1(uid, ticket, &mut work)
+                    },
+                )?)
             }
             NativeReadSessionRequest::Status(session) => {
                 NativeReadSessionReply::Status(sessions.status(uid, session, &gate)?)
@@ -659,6 +684,7 @@ pub(super) fn dispatch(
             | NativeReadSessionRequest::SearchTextMatches { .. }
             | NativeReadSessionRequest::ReadDslRuntimeCatalogV1 { .. }
             | NativeReadSessionRequest::ReadDslStructuralChunksV1 { .. }
+            | NativeReadSessionRequest::ReadDslStructuralChunksV2 { .. }
             | NativeReadSessionRequest::SearchHistory { .. } => {
                 return Err(IndexError::BackendViolation(
                     "retained text request reached control reply".into(),

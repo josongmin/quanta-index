@@ -96,6 +96,7 @@ impl NativeRetirementAuthorityV2 {
             Session::SearchDslV1 { .. }
             | Session::ReadDslRuntimeCatalogV1 { .. }
             | Session::ReadDslStructuralChunksV1 { .. }
+            | Session::ReadDslStructuralChunksV2 { .. }
             | Session::Open { .. }
             | Session::OpenProtectedTextV1 { .. }
             | Session::OpenProtectedStructuralV1 { .. }

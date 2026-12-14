@@ -550,6 +550,20 @@ crate::native_serde_struct!(NativeDslStructuralChunkMemberV1 {
     chunk_id: ChunkId,
 });
 
+/// Exact Source-path membership for opt-in signed Structural replay.
+/// The V1 two-field row and its wire remain unchanged.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeDslStructuralChunkMemberV2 {
+    pub owner: OwnerKey,
+    pub chunk_id: ChunkId,
+    pub source_path: String,
+}
+crate::native_serde_struct!(NativeDslStructuralChunkMemberV2 {
+    owner: OwnerKey,
+    chunk_id: ChunkId,
+    source_path: String,
+});
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeDslStructuralChunksPageV1 {
     pub session: NativeReadSessionId,
@@ -567,6 +581,26 @@ crate::native_serde_struct!(NativeDslStructuralChunksPageV1 {
     projection: ObjectRef,
     structural_certificate: ObjectRef,
     chunks: Vec<NativeDslStructuralChunkMemberV1>,
+    after: Option<NativeDslStructuralChunksCursorV1>,
+});
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeDslStructuralChunksPageV2 {
+    pub session: NativeReadSessionId,
+    pub view: ViewRef,
+    pub source: SourceCut,
+    pub projection: ObjectRef,
+    pub structural_certificate: ObjectRef,
+    pub chunks: Vec<NativeDslStructuralChunkMemberV2>,
+    pub after: Option<NativeDslStructuralChunksCursorV1>,
+}
+crate::native_serde_struct!(NativeDslStructuralChunksPageV2 {
+    session: NativeReadSessionId,
+    view: ViewRef,
+    source: SourceCut,
+    projection: ObjectRef,
+    structural_certificate: ObjectRef,
+    chunks: Vec<NativeDslStructuralChunkMemberV2>,
     after: Option<NativeDslStructuralChunksCursorV1>,
 });
 

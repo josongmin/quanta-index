@@ -12,11 +12,12 @@ use quanta_index_contract::{
     },
     native_protocol::{
         MAX_NATIVE_DSL_STRUCTURAL_CHUNK_BYTES_V1, MAX_NATIVE_DSL_STRUCTURAL_CHUNKS_PER_PAGE_V1,
-        MAX_NATIVE_SOURCE_OWNER_LOOKUP, NativeDslStructuralChunkMemberV1, NativeIndexErrorCode,
-        NativeIndexResponse, NativeIndexResponseEnvelope, NativeIndexWireError,
-        NativeProducerProjectionOwnerV1, NativeProjectionOwnerBinding, NativeProjectionOwnerLookup,
-        NativeProjectionRead, NativeSealedDslSubmitV1, NativeSourceOwnerBinding,
-        NativeSourceOwnerLookup, NativeStubReply, SourceStageReplayReceiptV1,
+        MAX_NATIVE_SOURCE_OWNER_LOOKUP, NativeDslStructuralChunkMemberV1,
+        NativeDslStructuralChunkMemberV2, NativeIndexErrorCode, NativeIndexResponse,
+        NativeIndexResponseEnvelope, NativeIndexWireError, NativeProducerProjectionOwnerV1,
+        NativeProjectionOwnerBinding, NativeProjectionOwnerLookup, NativeProjectionRead,
+        NativeSealedDslSubmitV1, NativeSourceOwnerBinding, NativeSourceOwnerLookup,
+        NativeStubReply, SourceStageReplayReceiptV1,
     },
 };
 use serde::de::{self, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
@@ -210,7 +211,8 @@ pub(super) fn prepare(bytes: &[u8], mode: ReplyMode) -> Result<PreparedReply<'_>
         allow_read,
         allow_graph,
         stub_replacement_bytes: 0,
-        structural_chunk_id_bytes: 0,
+        structural_chunk_text_bytes: 0,
+        structural_chunks_v2: false,
         read_decoded_bytes: read_size(std::mem::size_of::<NativeIndexResponseEnvelope>())?,
     };
     scan.item(0, None, false)?;
@@ -252,7 +254,8 @@ struct CborScan<'a> {
     allow_graph: bool,
     read_decoded_bytes: u64,
     stub_replacement_bytes: u64,
-    structural_chunk_id_bytes: u64,
+    structural_chunk_text_bytes: u64,
+    structural_chunks_v2: bool,
 }
 
 impl<'a> CborScan<'a> {
@@ -348,6 +351,9 @@ impl<'a> CborScan<'a> {
                 "Stub is outside admitted publication reply".into(),
             ));
         }
+        if key == "DslStructuralChunksPageV2" {
+            self.structural_chunks_v2 = true;
+        }
         Ok(key)
     }
 
@@ -397,6 +403,7 @@ impl<'a> CborScan<'a> {
                                 | "pattern_kind"
                                 | "matched_node"
                                 | "chunk_id"
+                                | "source_path"
                                 | "snippet"
                                 | "text"
                         )
@@ -414,7 +421,7 @@ impl<'a> CborScan<'a> {
                     )
                 {
                     quanta_index_contract::RepoId::MAX_UTF8_BYTES_V1
-                } else if self.allow_read && field == Some("path") {
+                } else if self.allow_read && matches!(field, Some("path" | "source_path")) {
                     super::MAX_SOURCE_PATH_BYTES
                 } else if read_text {
                     self.bytes.len()
@@ -432,10 +439,10 @@ impl<'a> CborScan<'a> {
                     ));
                 }
                 if read_text {
-                    if field == Some("chunk_id") {
+                    if matches!(field, Some("chunk_id" | "source_path")) {
                         let limit = read_size(MAX_NATIVE_DSL_STRUCTURAL_CHUNK_BYTES_V1)?;
-                        self.structural_chunk_id_bytes = self
-                            .structural_chunk_id_bytes
+                        self.structural_chunk_text_bytes = self
+                            .structural_chunk_text_bytes
                             .checked_add(value)
                             .filter(|total| *total <= limit)
                             .ok_or_else(|| {
@@ -602,7 +609,11 @@ impl<'a> CborScan<'a> {
             Some("vector_id") => (read_size(MAX_NATIVE_SEMANTIC_VECTOR_ID_BYTES)?, 1),
             Some("chunks") if self.allow_read => (
                 read_size(MAX_NATIVE_DSL_STRUCTURAL_CHUNKS_PER_PAGE_V1)?,
-                std::mem::size_of::<NativeDslStructuralChunkMemberV1>(),
+                if self.structural_chunks_v2 {
+                    std::mem::size_of::<NativeDslStructuralChunkMemberV2>()
+                } else {
+                    std::mem::size_of::<NativeDslStructuralChunkMemberV1>()
+                },
             ),
             Some("bytes") if self.allow_read => {
                 (u64::from(NATIVE_DSL_RUNTIME_CATALOG_PAGE_BYTES_V1), 1)
@@ -736,8 +747,10 @@ fn read_identifier(value: &str) -> bool {
             | "DslPageV1"
             | "DslRuntimeCatalogPageV1"
             | "DslStructuralChunksPageV1"
+            | "DslStructuralChunksPageV2"
             | "chunks"
             | "chunk_id"
+            | "source_path"
             | "HistoryCut"
             | "InitialHistoryCutV1"
             | "InitialHistoryCutV2"
@@ -760,12 +773,14 @@ fn known_identifier(value: &str) -> bool {
             | "DslPageV1"
             | "DslRuntimeCatalogPageV1"
             | "DslStructuralChunksPageV1"
+            | "DslStructuralChunksPageV2"
             | "Structural"
             | "RuntimeMetadata"
             | "structural_certificate"
             | "total_bytes"
             | "chunks"
             | "chunk_id"
+            | "source_path"
             | "chunk_offset"
             | "offset"
             | "bytes"
@@ -1166,6 +1181,7 @@ enum PublicationVariant {
     DslPageV1,
     DslRuntimeCatalogPageV1,
     DslStructuralChunksPageV1,
+    DslStructuralChunksPageV2,
     HistoryCut,
     InitialHistoryCutV1,
     InitialHistoryCutV2,
@@ -1212,6 +1228,7 @@ const PUBLICATION_VARIANTS: &[&str] = &[
     "DslPageV1",
     "DslRuntimeCatalogPageV1",
     "DslStructuralChunksPageV1",
+    "DslStructuralChunksPageV2",
     "HistoryCut",
     "InitialHistoryCutV1",
     "InitialHistoryCutV2",
@@ -1279,6 +1296,9 @@ impl<'de> serde::Deserialize<'de> for PublicationVariant {
                     "DslStructuralChunksPageV1" => {
                         Ok(PublicationVariant::DslStructuralChunksPageV1)
                     }
+                    "DslStructuralChunksPageV2" => {
+                        Ok(PublicationVariant::DslStructuralChunksPageV2)
+                    }
                     "HistoryCut" => Ok(PublicationVariant::HistoryCut),
                     "InitialHistoryCutV1" => Ok(PublicationVariant::InitialHistoryCutV1),
                     "InitialHistoryCutV2" => Ok(PublicationVariant::InitialHistoryCutV2),
@@ -1339,6 +1359,9 @@ impl<'de> serde::Deserialize<'de> for PublicationPayload {
                     PublicationVariant::ReadSessionProfile => NativeIndexResponse::ReadSessionProfile(variant.newtype_variant::<quanta_index_contract::native_protocol::NativeReadSessionProfile>()?),
                     PublicationVariant::DslStructuralChunksPageV1 => NativeIndexResponse::DslStructuralChunksPageV1(
                         variant.newtype_variant::<quanta_index_contract::native_protocol::NativeDslStructuralChunksPageV1>()?,
+                    ),
+                    PublicationVariant::DslStructuralChunksPageV2 => NativeIndexResponse::DslStructuralChunksPageV2(
+                        variant.newtype_variant::<quanta_index_contract::native_protocol::NativeDslStructuralChunksPageV2>()?,
                     ),
                     PublicationVariant::DslRuntimeCatalogPageV1 => NativeIndexResponse::DslRuntimeCatalogPageV1(
                         variant.newtype_variant::<quanta_index_contract::native_protocol::NativeDslRuntimeCatalogPageV1>()?,

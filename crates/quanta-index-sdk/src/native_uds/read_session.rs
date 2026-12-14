@@ -379,8 +379,10 @@ pub(super) fn response_matches_request(
         (
             R::ReleaseOpenV1 { selection, .. },
             S::ReadSession(NativeReadSessionReply::Released { status, .. }),
-        ) => selection_matches(*selection, status.view)
-            && status.state == NativeReadSessionState::Released,
+        ) => {
+            selection_matches(*selection, status.view)
+                && status.state == NativeReadSessionState::Released
+        }
         (R::Settlement(session), S::ReadSession(NativeReadSessionReply::Settlement(result))) => {
             result.session == *session
         }
@@ -393,6 +395,9 @@ pub(super) fn response_matches_request(
             S::DslRuntimeCatalogPageV1(page),
         ) => page.session == *session && page.matches_offset_v1(*offset),
         (R::ReadDslStructuralChunksV1 { session, .. }, S::DslStructuralChunksPageV1(page)) => {
+            page.session == *session
+        }
+        (R::ReadDslStructuralChunksV2 { session, .. }, S::DslStructuralChunksPageV2(page)) => {
             page.session == *session
         }
         (R::ReadHistoryCut { session, instance }, S::HistoryCut(result)) => {

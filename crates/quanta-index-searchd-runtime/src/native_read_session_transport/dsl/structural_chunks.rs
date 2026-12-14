@@ -2,10 +2,12 @@
 
 use quanta_index_contract::{
     ChunkId,
+    index::ViewRef,
     native_protocol::{
         MAX_NATIVE_DSL_STRUCTURAL_CHUNK_BYTES_V1, MAX_NATIVE_DSL_STRUCTURAL_CHUNKS_PER_PAGE_V1,
-        NativeDslStructuralChunkMemberV1, NativeDslStructuralChunksCursorV1,
-        NativeDslStructuralChunksPageV1,
+        NativeDslStructuralChunkMemberV1, NativeDslStructuralChunkMemberV2,
+        NativeDslStructuralChunksCursorV1, NativeDslStructuralChunksPageV1,
+        NativeDslStructuralChunksPageV2,
     },
 };
 use quanta_index_core::index::MapRoot;
@@ -15,6 +17,104 @@ use super::*;
 const OWNER_SCAN_LIMIT: u32 = 32;
 
 pub(in super::super) fn structural_chunks_page(
+    dispatcher: &NativeDispatcher,
+    ticket: &ReadTicket,
+    attempt: &TicketReadAttempt<'_>,
+    session: NativeReadSessionId,
+    scope: &NativeDslScopeV1,
+    after: Option<NativeDslStructuralChunksCursorV1>,
+    work: &mut WorkBudget,
+) -> Result<NativeReply, IndexError> {
+    structural_chunks_page_impl::<NativeDslStructuralChunkMemberV1>(
+        dispatcher, ticket, attempt, session, scope, after, work,
+    )
+}
+
+pub(in super::super) fn structural_chunks_page_v2(
+    dispatcher: &NativeDispatcher,
+    ticket: &ReadTicket,
+    attempt: &TicketReadAttempt<'_>,
+    session: NativeReadSessionId,
+    scope: &NativeDslScopeV1,
+    after: Option<NativeDslStructuralChunksCursorV1>,
+    work: &mut WorkBudget,
+) -> Result<NativeReply, IndexError> {
+    structural_chunks_page_impl::<NativeDslStructuralChunkMemberV2>(
+        dispatcher, ticket, attempt, session, scope, after, work,
+    )
+}
+
+trait StructuralChunkRow: Sized {
+    const SOURCE_PATH: bool;
+    fn row(owner: OwnerKey, chunk_id: ChunkId, source_path: String) -> Self;
+    fn reply(
+        session: NativeReadSessionId,
+        view: ViewRef,
+        source: SourceCut,
+        projection: ObjectRef,
+        structural_certificate: ObjectRef,
+        chunks: Vec<Self>,
+        after: Option<NativeDslStructuralChunksCursorV1>,
+    ) -> NativeIndexResponse;
+}
+
+impl StructuralChunkRow for NativeDslStructuralChunkMemberV1 {
+    const SOURCE_PATH: bool = false;
+    fn row(owner: OwnerKey, chunk_id: ChunkId, _source_path: String) -> Self {
+        Self { owner, chunk_id }
+    }
+    fn reply(
+        session: NativeReadSessionId,
+        view: ViewRef,
+        source: SourceCut,
+        projection: ObjectRef,
+        structural_certificate: ObjectRef,
+        chunks: Vec<Self>,
+        after: Option<NativeDslStructuralChunksCursorV1>,
+    ) -> NativeIndexResponse {
+        NativeIndexResponse::DslStructuralChunksPageV1(NativeDslStructuralChunksPageV1 {
+            session,
+            view,
+            source,
+            projection,
+            structural_certificate,
+            chunks,
+            after,
+        })
+    }
+}
+
+impl StructuralChunkRow for NativeDslStructuralChunkMemberV2 {
+    const SOURCE_PATH: bool = true;
+    fn row(owner: OwnerKey, chunk_id: ChunkId, source_path: String) -> Self {
+        Self {
+            owner,
+            chunk_id,
+            source_path,
+        }
+    }
+    fn reply(
+        session: NativeReadSessionId,
+        view: ViewRef,
+        source: SourceCut,
+        projection: ObjectRef,
+        structural_certificate: ObjectRef,
+        chunks: Vec<Self>,
+        after: Option<NativeDslStructuralChunksCursorV1>,
+    ) -> NativeIndexResponse {
+        NativeIndexResponse::DslStructuralChunksPageV2(NativeDslStructuralChunksPageV2 {
+            session,
+            view,
+            source,
+            projection,
+            structural_certificate,
+            chunks,
+            after,
+        })
+    }
+}
+
+fn structural_chunks_page_impl<T: StructuralChunkRow>(
     dispatcher: &NativeDispatcher,
     ticket: &ReadTicket,
     attempt: &TicketReadAttempt<'_>,
@@ -71,14 +171,14 @@ pub(in super::super) fn structural_chunks_page(
             .reserve_response_memory(bytes)
             .map(Some)
     })?;
-    let row_bytes = MAX_NATIVE_DSL_STRUCTURAL_CHUNKS_PER_PAGE_V1
-        * std::mem::size_of::<NativeDslStructuralChunkMemberV1>();
+    let row_bytes = MAX_NATIVE_DSL_STRUCTURAL_CHUNKS_PER_PAGE_V1 * std::mem::size_of::<T>();
     let backing = dispatcher
         .resources
         .reserve_response_memory((MAX_NATIVE_DSL_STRUCTURAL_CHUNK_BYTES_V1 + row_bytes) as u64)?;
     let mut page = ChunkPage {
         storage,
         corpus,
+        header: &head.value,
         chunk_index,
         budget,
         chunks: Vec::new(),
@@ -149,29 +249,30 @@ pub(in super::super) fn structural_chunks_page(
     }
     work.checkpoint()?;
     Ok(slot.finish_with_extra_memory(
-        NativeIndexResponse::DslStructuralChunksPageV1(NativeDslStructuralChunksPageV1 {
+        T::reply(
             session,
             view,
             source,
             projection,
             structural_certificate,
-            chunks: page.chunks,
-            after: next,
-        }),
+            page.chunks,
+            next,
+        ),
         Some(backing),
     ))
 }
 
-struct ChunkPage<'a> {
+struct ChunkPage<'a, T: StructuralChunkRow> {
     storage: DslStorage<'a>,
     corpus: ProjectionBinding,
+    header: &'a NativeDslCorpusV1,
     chunk_index: MapRoot,
     budget: &'a RequestBudgetV1,
-    chunks: Vec<NativeDslStructuralChunkMemberV1>,
+    chunks: Vec<T>,
     bytes: usize,
 }
 
-impl ChunkPage<'_> {
+impl<T: StructuralChunkRow> ChunkPage<'_, T> {
     fn append_file(
         &mut self,
         owner: OwnerKey,
@@ -208,6 +309,24 @@ impl ChunkPage<'_> {
                 "Native Structural cursor offset is past its owner".into(),
             ));
         }
+        let source = if T::SOURCE_PATH && !file.value.chunks.is_empty() {
+            self.budget
+                .charge_structural_work_v1(1, "structural:roster-source")
+                .map_err(|error| query_error(work, error))?;
+            let source = read_corpus_source_record(
+                self.storage,
+                self.corpus.source,
+                record,
+                self.header,
+                work,
+            )?;
+            if !quanta_index_contract::index::is_canonical_source_path(&source.path) {
+                return Err(corrupt("Native Structural roster Source path is invalid"));
+            }
+            Some(source)
+        } else {
+            None
+        };
         for (index, chunk) in file
             .value
             .chunks
@@ -215,8 +334,24 @@ impl ChunkPage<'_> {
             .enumerate()
             .skip(offset as usize)
         {
+            if source
+                .as_ref()
+                .is_some_and(|source| chunk.repo_relative_path.as_str() != source.path.as_str())
+            {
+                return Err(corrupt(
+                    "Native Structural chunk path differs from its Source record",
+                ));
+            }
             let text = chunk.chunk_id.into_inner();
-            let text_capacity = text.capacity();
+            let path = if T::SOURCE_PATH {
+                chunk.repo_relative_path.into_inner()
+            } else {
+                String::new()
+            };
+            let text_capacity = text
+                .capacity()
+                .checked_add(path.capacity())
+                .ok_or(IndexError::ResourceLimited)?;
             if text_capacity > MAX_NATIVE_DSL_STRUCTURAL_CHUNK_BYTES_V1 {
                 return Err(IndexError::ResourceLimited);
             }
@@ -227,12 +362,16 @@ impl ChunkPage<'_> {
                     .map(Some)
                     .map_err(|_| IndexError::ResourceLimited);
             }
-            let identity_work = u64::try_from(text.len().div_ceil(1024)).unwrap_or(u64::MAX);
+            let identity_bytes = text
+                .len()
+                .checked_add(path.len())
+                .ok_or(IndexError::ResourceLimited)?;
+            let identity_work = u64::try_from(identity_bytes.div_ceil(1024)).unwrap_or(u64::MAX);
             self.budget
                 .charge_structural_work_v1(identity_work.saturating_add(1), "structural:roster-row")
                 .map_err(|error| query_error(work, error))?;
             work.charge(WorkUsage {
-                bytes: (text.len() + std::mem::size_of::<OwnerKey>()) as u64,
+                bytes: (identity_bytes + std::mem::size_of::<OwnerKey>()) as u64,
                 ..WorkUsage::default()
             })?;
             let id = ChunkId::new(text);
@@ -247,10 +386,7 @@ impl ChunkPage<'_> {
                 ));
             }
             self.bytes += text_capacity;
-            self.chunks.push(NativeDslStructuralChunkMemberV1 {
-                owner,
-                chunk_id: id,
-            });
+            self.chunks.push(T::row(owner, id, path));
         }
         Ok(None)
     }

@@ -26,7 +26,8 @@ use quanta_index_core::RequestBudgetV1;
 use quanta_index_core::index::effort::ReservationGuard;
 use quanta_index_core::index::{
     IndexError, MemoryLease, MemoryLifetime, ProtectedTextObservation, SourceRecordOwner,
-    StoredObject, WorkBudget, WorkUsage, decode_projection_owner, owner_from_map_key, owner_map_key,
+    StoredObject, WorkBudget, WorkUsage, decode_projection_owner, owner_from_map_key,
+    owner_map_key,
     ports::{ImmutableObjectPort, PersistentMapPort},
     producer_owner_prefix,
 };
@@ -53,7 +54,7 @@ mod test_support;
 pub(crate) use publication::{
     NativeDslCommitValidator, reopen_prepared_source_product, seal_prepared_source_product,
 };
-pub(super) use structural_chunks::structural_chunks_page;
+pub(super) use structural_chunks::{structural_chunks_page, structural_chunks_page_v2};
 #[cfg(feature = "native-test-fixtures")]
 pub use test_support::{NativeStructuralDslTestLimit, NativeStructuralDslTestProbe};
 
@@ -802,19 +803,23 @@ fn load_corpus(
                 .map_err(|error| query_error(work, error))?;
             let source =
                 read_corpus_source_record(storage, binding.source, record, &header.value, work)?;
-            if constraints.is_some_and(|constraints| constraints
-                .repo_relative_path_exact
-                .as_ref()
-                .is_some_and(|path| path.as_str() != source.path)
-                || (!constraints.language_any_of.is_empty()
-                    && source
-                        .language
-                        .as_ref()
-                        .is_some_and(|language| !constraints.language_any_of.contains(language)))) {
+            if constraints.is_some_and(|constraints| {
+                constraints
+                    .repo_relative_path_exact
+                    .as_ref()
+                    .is_some_and(|path| path.as_str() != source.path)
+                    || (!constraints.language_any_of.is_empty()
+                        && source.language.as_ref().is_some_and(|language| {
+                            !constraints.language_any_of.contains(language)
+                        }))
+            }) {
                 return Ok(());
             }
             if let Some((scope, observation)) = protected {
-                if source.source_repo_id.as_ref().unwrap_or(&header.value.pin.repo_id)
+                if source
+                    .source_repo_id
+                    .as_ref()
+                    .unwrap_or(&header.value.pin.repo_id)
                     != &scope.repository
                 {
                     return Ok(());
