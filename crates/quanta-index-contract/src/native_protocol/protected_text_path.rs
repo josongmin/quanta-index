@@ -15,6 +15,15 @@ pub enum NativeTextPathOrderV1 {
     Path,
 }
 
+impl NativeTextPathOrderV1 {
+    pub fn accepts_score_v1(self, score: crate::FiniteScore) -> bool {
+        match self {
+            Self::Score => score.get() >= 0.0,
+            Self::Path => score.get() == 1.0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeProtectedTextPathOptionsV1 {

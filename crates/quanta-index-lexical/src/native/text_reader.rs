@@ -137,6 +137,8 @@ impl PlannedTextRead {
         if self.protected_observation.is_none() || self.plan.filters.surface != ResultSurface::Path {
             return Err(IndexError::SnapshotUnavailable);
         }
+        self.protected_path_scope = None;
+        self._protected_path_scope_memory = None;
         if !options.scope.is_empty() {
             let bytes = NativeSourcePathScopeV1::backing_bytes(&options.scope)
                 .map_err(|cause| IndexError::InvalidInput(cause.into()))?;

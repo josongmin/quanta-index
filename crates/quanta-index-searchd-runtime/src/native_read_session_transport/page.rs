@@ -251,14 +251,12 @@ pub(super) fn search_paths(
         _ => return Err(IndexError::SnapshotUnavailable),
     };
     let digest = digest.map_err(IndexError::InvalidInput)?;
+    let order = protected_options.map_or(NativeTextPathOrderV1::Score, |options| options.order);
     if after.as_ref().is_some_and(|cursor| {
         cursor.view != ticket.view().identity
             || cursor.instance != instance
             || cursor.query != digest
-            || cursor.score.get() < 0.0
-            || protected_options.is_some_and(|options| {
-                options.order == NativeTextPathOrderV1::Path && cursor.score.get() != 1.0
-            })
+            || !order.accepts_score_v1(cursor.score)
             || repository.is_some_and(|expected| expected != &cursor.repository)
             || !quanta_index_contract::index::is_canonical_source_path(&cursor.path)
             || query

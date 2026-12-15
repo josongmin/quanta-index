@@ -2,7 +2,8 @@
 
 use super::*;
 use quanta_index_contract::native_protocol::{
-    NativeProtectedTextPathOptionsV1, NativeProtectedTextReadScopeV1, NativeTextPathCursorV1, NativeTextPathPageV1,
+    NativeProtectedTextPathOptionsV1, NativeProtectedTextReadScopeV1, NativeTextPathCursorV1,
+    NativeTextPathOrderV1, NativeTextPathPageV1,
     compare_native_text_path_rank_v1, native_protected_text_path_query_digest_v1,
     native_text_path_query_digest_v1,
 };
@@ -103,6 +104,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         let limit = query.top_k;
         let constraints = query.constraints.clone();
         let protected = scope.protected();
+        let order = scope.order();
         let (request, digest) =
             path_page_request(expected, instance, query, after.clone(), scope, None)?;
         let NativeIndexResponse::TextPathPageV1(page) =
@@ -122,7 +124,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             &page,
             None,
         )?;
-        validate_protected_repository(protected, &page)?;
+        validate_protected_path_page(protected, order, &page)?;
         Ok(page)
     }
 }
@@ -139,10 +141,18 @@ impl<'a> PathPageScope<'a> {
             Self::Repository(_) => None,
         }
     }
+
+    pub(super) fn order(&self) -> NativeTextPathOrderV1 {
+        match self {
+            Self::Protected(_, options) => options.order,
+            Self::Repository(_) => NativeTextPathOrderV1::Score,
+        }
+    }
 }
 
-pub(super) fn validate_protected_repository(
+pub(super) fn validate_protected_path_page(
     protected: Option<&NativeProtectedTextReadScopeV1>,
+    order: NativeTextPathOrderV1,
     page: &NativeTextPathPageV1,
 ) -> Result<(), NativeUdsError> {
     if protected.is_some_and(|scope| {
@@ -153,6 +163,18 @@ pub(super) fn validate_protected_repository(
     }) {
         return Err(NativeUdsError::Protocol(
             "protected Text path page contains another repository".into(),
+        ));
+    }
+    if order == NativeTextPathOrderV1::Path
+        && page
+            .ranked
+            .ranking
+            .hits
+            .iter()
+            .any(|hit| !order.accepts_score_v1(hit.score))
+    {
+        return Err(NativeUdsError::Protocol(
+            "protected Text path page contains a score inconsistent with its order".into(),
         ));
     }
     Ok(())
@@ -263,6 +285,9 @@ pub(super) fn prepare_path_page(
             }
             Ok(())
         })?;
+    let order = protected
+        .as_ref()
+        .map_or(NativeTextPathOrderV1::Score, |(_, options)| options.order);
     let digest = match protected {
         Some((scope, options)) => {
             quanta_index_contract::native_protocol::NativeSourcePathScopeV1::validate_patterns(&options.scope)
@@ -276,7 +301,7 @@ pub(super) fn prepare_path_page(
         cursor.view != expected.view
             || cursor.instance != instance
             || cursor.query != digest
-            || cursor.score.get() < 0.0
+            || !order.accepts_score_v1(cursor.score)
             || repository.is_some_and(|expected| expected != &cursor.repository)
             || !super::super::is_canonical_source_path(&cursor.path)
             || query

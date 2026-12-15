@@ -300,6 +300,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
     ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
         admitted_budget_checkpoint(budget)?;
         let protected = scope.protected();
+        let order = scope.order();
         let (request, digest) =
             path_page_v1::path_page_request(expected, instance, query, after, scope, Some(memory))?;
         let reply = self.request_publication_admitted_ref(&request, budget, memory)?;
@@ -322,7 +323,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                     page,
                     Some(memory),
                 )?;
-                path_page_v1::validate_protected_repository(protected, page)?;
+                path_page_v1::validate_protected_path_page(protected, order, page)?;
             }
             NativeIndexResponse::Error(_) => {}
             _ => {
