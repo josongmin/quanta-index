@@ -17,7 +17,7 @@ use super::{
         TextOverlayInput,
     },
     text_query::{
-        NativeTextHitSource, PreviewSelection, PreviewSource, PreviewVisitor, TextContentExecution,
+        NativeTextHitSource, PreviewSelection, PreviewSource, PreviewVisitor, ProtectedContentQuery, TextContentExecution,
         TextOverlaySource,
     },
 };
@@ -47,6 +47,9 @@ pub struct PlannedTextRead {
     _path_rank_after_memory: Option<MemoryLease>,
     repository_scope: Option<RepoId>,
     protected_observation: Option<Arc<ProtectedTextObservation>>,
+    protected_path_scope: Option<quanta_index_contract::native_protocol::NativeSourcePathScopeV1>,
+    protected_path_order: quanta_index_contract::native_protocol::NativeTextPathOrderV1,
+    _protected_path_scope_memory: Option<MemoryLease>,
     project_protected_excerpts: bool,
     // The owned repository identity dies before its retained grant.
     _repository_scope_memory: Option<MemoryLease>,
@@ -122,6 +125,30 @@ impl PlannedTextRead {
         let mut planned = self.with_repository_scope(repository, reserve)?;
         planned.protected_observation = Some(Arc::clone(observation));
         Ok(planned)
+    }
+
+    /// Restrict the already authenticated protected path read before ranking.
+    pub fn with_protected_path_options(
+        mut self,
+        options: &quanta_index_contract::native_protocol::NativeProtectedTextPathOptionsV1,
+        budget: &WorkBudget,
+    ) -> Result<Self, IndexError> {
+        use quanta_index_contract::native_protocol::NativeSourcePathScopeV1;
+        if self.protected_observation.is_none() || self.plan.filters.surface != ResultSurface::Path {
+            return Err(IndexError::SnapshotUnavailable);
+        }
+        if !options.scope.is_empty() {
+            let bytes = NativeSourcePathScopeV1::backing_bytes(&options.scope)
+                .map_err(|cause| IndexError::InvalidInput(cause.into()))?;
+            let bytes = u64::try_from(bytes).map_err(|_width| IndexError::ResourceLimited)?;
+            let memory = budget.reserve_memory(bytes, MemoryLifetime::Retained)?;
+            let scope = NativeSourcePathScopeV1::compile(&options.scope)
+                .map_err(|cause| IndexError::InvalidInput(cause.into()))?;
+            self.protected_path_scope = Some(scope);
+            self._protected_path_scope_memory = memory;
+        }
+        self.protected_path_order = options.order;
+        Ok(self)
     }
 
     /// Restrict ranking to authenticated Source records in this repository.
@@ -417,6 +444,9 @@ impl PlannedTextRead {
             _path_rank_after_memory: None,
             repository_scope: None,
             protected_observation: None,
+            protected_path_scope: None,
+            protected_path_order: Default::default(),
+            _protected_path_scope_memory: None,
             project_protected_excerpts: false,
             _repository_scope_memory: None,
             constraints: constraints.clone(),
@@ -1693,7 +1723,12 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
                 request
                     .protected_observation
                     .as_deref()
-                    .map(|observation| (observation, request.project_protected_excerpts)),
+                    .map(|observation| ProtectedContentQuery {
+                        observation,
+                        excerpts: request.project_protected_excerpts,
+                        path_scope: request.protected_path_scope.as_ref(),
+                        path_order: request.protected_path_order,
+                    }),
                 TextContentExecution {
                     top_k: request.top_k,
                     policy: self.policy,

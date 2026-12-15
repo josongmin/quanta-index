@@ -28,6 +28,13 @@ pub use dsl::{
     NativeDslStructuralChunksPageV2, NativeDslStructuralHitV1, native_dsl_context_v1,
     native_dsl_corpus_scope_digest_with_work_v1, native_dsl_file_owner_v1, native_dsl_sequence_v1,
 };
+mod protected_text_path;
+pub use protected_text_path::{
+    MAX_SOURCE_PATH_MATCH_CELLS_V1, MAX_SOURCE_PATH_SCOPE_PATTERN_BYTES_V1,
+    MAX_SOURCE_PATH_SCOPE_PATTERN_COUNT_V1, MAX_SOURCE_PATH_SCOPE_TOTAL_BYTES_V1,
+    NativeProtectedTextPathOptionsV1, NativeSourcePathPatternV1, NativeSourcePathScopeV1,
+    NativeTextPathOrderV1,
+};
 mod read_session;
 mod text_matches;
 mod text_path;

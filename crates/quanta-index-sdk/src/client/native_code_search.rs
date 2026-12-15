@@ -1675,7 +1675,12 @@ fn checked_cursor_query(
         let digest = scope
             .repository_revision_digest()
             .map_err(|error| SdkError::Protocol(error.to_string()))?;
-        native_protected_text_path_query_digest_v1(cursor.native.instance, query, digest)
+        native_protected_text_path_query_digest_v1(
+            cursor.native.instance,
+            query,
+            digest,
+            &quanta_index_contract::native_protocol::NativeProtectedTextPathOptionsV1::default(),
+        )
     } else {
         native_text_path_query_digest_v1(cursor.native.instance, query, Some(repository))
     }

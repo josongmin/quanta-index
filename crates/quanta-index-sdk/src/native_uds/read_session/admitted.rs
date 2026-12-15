@@ -269,6 +269,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         instance: IndexInstanceId,
         query: TextQueryRequest,
         after: Option<NativeTextPathCursorV1>,
+        options: quanta_index_contract::native_protocol::NativeProtectedTextPathOptionsV1,
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
     ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
@@ -277,7 +278,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             instance,
             query,
             after,
-            path_page_v1::PathPageScope::Protected(scope),
+            path_page_v1::PathPageScope::Protected(scope, options),
             budget,
             memory,
         )

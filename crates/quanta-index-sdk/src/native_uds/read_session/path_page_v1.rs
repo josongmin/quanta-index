@@ -2,7 +2,7 @@
 
 use super::*;
 use quanta_index_contract::native_protocol::{
-    NativeProtectedTextReadScopeV1, NativeTextPathCursorV1, NativeTextPathPageV1,
+    NativeProtectedTextPathOptionsV1, NativeProtectedTextReadScopeV1, NativeTextPathCursorV1, NativeTextPathPageV1,
     compare_native_text_path_rank_v1, native_protected_text_path_query_digest_v1,
     native_text_path_query_digest_v1,
 };
@@ -42,7 +42,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             instance,
             query,
             after,
-            PathPageScope::Protected(scope),
+            PathPageScope::Protected(scope, NativeProtectedTextPathOptionsV1::default()),
             budget,
             observation,
         )
@@ -129,13 +129,13 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
 
 pub(super) enum PathPageScope<'a> {
     Repository(Option<RepoId>),
-    Protected(&'a NativeProtectedTextReadScopeV1),
+    Protected(&'a NativeProtectedTextReadScopeV1, NativeProtectedTextPathOptionsV1),
 }
 
 impl<'a> PathPageScope<'a> {
     pub(super) fn protected(&self) -> Option<&'a NativeProtectedTextReadScopeV1> {
         match self {
-            Self::Protected(scope) => Some(*scope),
+            Self::Protected(scope, _) => Some(*scope),
             Self::Repository(_) => None,
         }
     }
@@ -189,7 +189,7 @@ pub(super) fn path_page_request(
                 digest,
             )
         }
-        PathPageScope::Protected(scope) => {
+        PathPageScope::Protected(scope, options) => {
             if expected.view != scope.view {
                 return Err(NativeUdsError::Protocol(
                     "protected Text path page names another view".into(),
@@ -204,7 +204,7 @@ pub(super) fn path_page_request(
                 &query,
                 after.as_ref(),
                 Some(&scope.repository),
-                Some(scope_digest),
+                Some((scope_digest, &options)),
                 memory,
             )?;
             (
@@ -214,6 +214,7 @@ pub(super) fn path_page_request(
                     query,
                     after,
                     scope: scope_digest,
+                    options,
                 },
                 digest,
             )
@@ -228,7 +229,7 @@ pub(super) fn prepare_path_page(
     query: &TextQueryRequest,
     after: Option<&NativeTextPathCursorV1>,
     repository: Option<&RepoId>,
-    protected: Option<Digest>,
+    protected: Option<(Digest, &NativeProtectedTextPathOptionsV1)>,
     memory: Option<&super::super::MemoryScope>,
 ) -> Result<quanta_index_contract::index::Digest, NativeUdsError> {
     if expected.state != NativeReadSessionState::Active
@@ -263,7 +264,11 @@ pub(super) fn prepare_path_page(
             Ok(())
         })?;
     let digest = match protected {
-        Some(scope) => native_protected_text_path_query_digest_v1(instance, query, scope),
+        Some((scope, options)) => {
+            quanta_index_contract::native_protocol::NativeSourcePathScopeV1::validate_patterns(&options.scope)
+                .map_err(|cause| NativeUdsError::Protocol(cause.into()))?;
+            native_protected_text_path_query_digest_v1(instance, query, scope, options)
+        }
         None => native_text_path_query_digest_v1(instance, query, repository),
     }
     .map_err(NativeUdsError::Protocol)?;

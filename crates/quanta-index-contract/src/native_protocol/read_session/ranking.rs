@@ -1,12 +1,23 @@
 //! Deterministic Native file fusion; callers fund scratch before entry.
 
-use super::{NativeHybridFileHit, NativeSemanticFileHit, NativeTextHit};
+use super::{NativeHybridFileHit, NativeProtectedTextPathOptionsV1, NativeSemanticFileHit, NativeTextHit};
 use crate::{
     FiniteScore, RepoId, SemanticQueryRequest, TextQueryRequest,
     index::{Digest, IndexInstanceId, OwnerKey},
 };
 use sha2::{Digest as _, Sha256};
 use std::cmp::Ordering;
+
+struct HashWriter(Sha256);
+impl std::io::Write for HashWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 /// Canonical order of `select:path` groups under the same published text view.
 /// The representative owner is selected inside a group and cannot break ties
@@ -29,16 +40,6 @@ pub fn native_text_query_digest(
     instance: IndexInstanceId,
     query: &TextQueryRequest,
 ) -> Result<Digest, String> {
-    struct HashWriter(Sha256);
-    impl std::io::Write for HashWriter {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.update(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
     let mut writer = HashWriter(Sha256::new());
     writer.0.update(b"quanta-index/native-text-page/query/v1\0");
     writer.0.update(instance.0);
@@ -76,13 +77,15 @@ pub fn native_protected_text_path_query_digest_v1(
     instance: IndexInstanceId,
     query: &TextQueryRequest,
     scope: Digest,
+    options: &NativeProtectedTextPathOptionsV1,
 ) -> Result<Digest, String> {
     let base = native_text_query_digest(instance, query)?;
-    let mut hasher = Sha256::new();
-    hasher.update(b"quanta-index/protected-text-path-page/query/v1\0");
-    hasher.update(scope.0);
-    hasher.update(base.0);
-    Ok(Digest(hasher.finalize().into()))
+    let mut writer = HashWriter(Sha256::new());
+    writer.0.update(b"quanta-index/protected-text-path-page/query/v2\0");
+    writer.0.update(scope.0);
+    writer.0.update(base.0);
+    serde_json::to_writer(&mut writer, options).map_err(|error| error.to_string())?;
+    Ok(Digest(writer.0.finalize().into()))
 }
 
 /// Fuse independent file pools with deterministic reciprocal ranks.

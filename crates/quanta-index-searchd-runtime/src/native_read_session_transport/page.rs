@@ -10,7 +10,7 @@ use super::*;
 use crate::native_read_sessions::{NativeReadSessions, TextOrderKey};
 use crate::native_result::{ResultValue, ScopedNativeResult, shared_value_bytes};
 use quanta_index_contract::native_protocol::{
-    NativeReadSessionId, NativeTextCursor, NativeTextHit, NativeTextPage, NativeTextPathCursorV1,
+    NativeProtectedTextPathOptionsV1, NativeTextPathOrderV1, NativeReadSessionId, NativeTextCursor, NativeTextHit, NativeTextPage, NativeTextPathCursorV1,
     native_protected_text_path_query_digest_v1, native_text_path_query_digest_v1,
     native_text_query_digest,
 };
@@ -208,7 +208,7 @@ pub(super) fn search(
 
 pub(super) enum PathPageScope<'a> {
     Repository(Option<&'a RepoId>),
-    Protected(Digest),
+    Protected(Digest, &'a NativeProtectedTextPathOptionsV1),
 }
 
 pub(super) fn search_paths(
@@ -233,15 +233,21 @@ pub(super) fn search_paths(
 > {
     work.bind_memory_scope(control.memory_scope());
     timer.mark(ReadFailureStage::QueryPreparation);
-    let (repository, digest) = match (scope, ticket.protected_text_v1()) {
+    let (repository, digest, protected_options) = match (scope, ticket.protected_text_v1()) {
         (PathPageScope::Repository(repository), None) => (
             repository,
             native_text_path_query_digest_v1(instance, query, repository),
+            None,
         ),
-        (PathPageScope::Protected(scope), Some(authority)) if scope == authority.scope() => (
-            Some(authority.repository()),
-            native_protected_text_path_query_digest_v1(instance, query, scope),
-        ),
+        (PathPageScope::Protected(scope, options), Some(authority)) if scope == authority.scope() => {
+            quanta_index_contract::native_protocol::NativeSourcePathScopeV1::validate_patterns(&options.scope)
+                .map_err(|cause| IndexError::InvalidInput(cause.into()))?;
+            (
+                Some(authority.repository()),
+                native_protected_text_path_query_digest_v1(instance, query, scope, options),
+                Some(options),
+            )
+        },
         _ => return Err(IndexError::SnapshotUnavailable),
     };
     let digest = digest.map_err(IndexError::InvalidInput)?;
@@ -250,6 +256,9 @@ pub(super) fn search_paths(
             || cursor.instance != instance
             || cursor.query != digest
             || cursor.score.get() < 0.0
+            || protected_options.is_some_and(|options| {
+                options.order == NativeTextPathOrderV1::Path && cursor.score.get() != 1.0
+            })
             || repository.is_some_and(|expected| expected != &cursor.repository)
             || !quanta_index_contract::index::is_canonical_source_path(&cursor.path)
             || query
@@ -281,13 +290,14 @@ pub(super) fn search_paths(
         ));
     }
     let authority = ticket.protected_text_v1();
-    let planned = if let Some(authority) = authority {
+    let planned = if let (Some(authority), Some(options)) = (authority, protected_options) {
         planned
             .with_protected_source(
                 authority.repository(),
                 authority.observation(),
                 |bytes, lifetime| work.reserve_memory(bytes, lifetime),
             )?
+            .with_protected_path_options(options, work)?
             .with_protected_code_search_excerpts()
     } else if let Some(repository) = repository {
         planned.with_repository_scope(repository, |bytes, lifetime| {

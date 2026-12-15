@@ -828,6 +828,7 @@ fn corrupt_page_observation(
                 query: native_text_request(CANDIDATE_QUERY, 4),
                 after: None,
                 scope: protected.repository_revision_digest()?,
+                options: Default::default(),
             },
         ),
     };

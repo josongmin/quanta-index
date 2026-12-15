@@ -694,7 +694,7 @@ fn seal_structural_fixture_head(
     };
     drop(catalog);
     let ingress = client.begin_input(operation(seal_sequence), &budget())?;
-    stage_protected_fixture_object(
+    let _ = stage_protected_fixture_object(
         client,
         ingress,
         native_protected_view_marker_bytes_v1(head.identity)?,

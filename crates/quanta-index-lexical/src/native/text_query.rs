@@ -39,7 +39,9 @@ use crate::{
 };
 pub(super) use preview_projection::{PreviewSelection, PreviewSource, PreviewVisitor};
 use preview_truth::ClauseTruth;
-use quanta_index_contract::native_protocol::MAX_NATIVE_TEXT_TOP_K;
+use quanta_index_contract::native_protocol::{
+    MAX_NATIVE_TEXT_TOP_K, NativeSourcePathScopeV1, NativeTextPathOrderV1,
+};
 use quanta_index_contract::{
     LqCountBound, LqFilter, LqSelect, MAX_NATIVE_CONTENT_REGEX_LEAVES, RepoId,
 };
@@ -112,11 +114,18 @@ struct ContentQuery<'a> {
     plan: &'a LexicalPlan,
     constraints: &'a quanta_index_contract::QueryConstraintSetV1,
     repository_scope: Option<&'a RepoId>,
-    protected_source: Option<(&'a ProtectedTextObservation, bool)>,
+    protected_source: Option<ProtectedContentQuery<'a>>,
     path_rank_after: PathRankAfter<'a>,
     /// Capture the full ranked order of a first page.
     capture_order: bool,
     capture_memory: Option<Arc<dyn TextRankMemoryPort>>,
+}
+
+pub(super) struct ProtectedContentQuery<'a> {
+    pub(super) observation: &'a ProtectedTextObservation,
+    pub(super) excerpts: bool,
+    pub(super) path_scope: Option<&'a NativeSourcePathScopeV1>,
+    pub(super) path_order: NativeTextPathOrderV1,
 }
 
 type PathRankAfter<'a> = Option<(FiniteScore, &'a RepoId, &'a str)>;
@@ -2010,7 +2019,7 @@ impl NativeTextIndex {
         plan: &LexicalPlan,
         constraints: &quanta_index_contract::QueryConstraintSetV1,
         repository_scope: Option<&RepoId>,
-        protected_source: Option<(&ProtectedTextObservation, bool)>,
+        protected_source: Option<ProtectedContentQuery<'_>>,
         execution: TextContentExecution,
         path_rank_after: PathRankAfter<'_>,
         capture_order: bool,
@@ -2137,8 +2146,10 @@ impl NativeTextIndex {
             capture_order,
             capture_memory,
         } = query;
-        let protected_observation = protected_source.map(|(observation, _)| observation);
-        let project_excerpts = protected_source.is_some_and(|(_, project)| project);
+        let protected_observation = protected_source.as_ref().map(|source| source.observation);
+        let project_excerpts = protected_source.as_ref().is_some_and(|source| source.excerpts);
+        let order_by_path = protected_source.as_ref()
+            .is_some_and(|source| source.path_order == NativeTextPathOrderV1::Path);
         let TextContentExecution {
             top_k,
             policy,
@@ -2404,14 +2415,20 @@ impl NativeTextIndex {
         let repository_constraints = source_repositories
             .get(..source_repository_count)
             .ok_or(IndexError::ResourceLimited)?;
+        let mut protected_path_matcher = protected_source.as_ref()
+            .and_then(|source| source.path_scope)
+            .map(|scope| super::text_filter::ProtectedPathMatcher::new(scope, context.budget))
+            .transpose()?;
         let selection = if let (Some(observation), Some(path)) = (
             protected_observation,
             constraints.repo_relative_path_exact.as_ref(),
         ) {
-            if observation
-                .find_included(path.as_str(), context.budget)?
-                .is_some()
-            {
+            let include = match protected_path_matcher.as_mut() {
+                Some(_) if !quanta_index_contract::index::is_canonical_source_path(path.as_str()) => false,
+                Some(scope) => scope.allows(path.as_str(), context.budget)?,
+                None => true,
+            };
+            if include && observation.find_included(path.as_str(), context.budget)?.is_some() {
                 let repository = repository_scope.ok_or(IndexError::Conflict)?;
                 let (owner, source) = super::text_filter::protected_path_owner(
                     self,
@@ -2694,12 +2711,17 @@ impl NativeTextIndex {
                 self,
                 observation,
                 repository_scope.ok_or(IndexError::Conflict)?,
+                protected_path_matcher.as_mut(),
                 &mut context,
             )?
         } else {
             selection
         };
         let selected_count = selection.selected_len();
+        // An anchored query already has a finite candidate supplier. Match
+        // its authenticated path before reading the body; do not enumerate
+        // the entire Source grant just because a path predicate was provided.
+        let mut check_candidate_path = protected_path_matcher.as_mut().filter(|_| selected_count.is_none());
         // An anchored bound already counts overlay rows exactly; only the
         // unanchored census must fit the whole virtual corpus.
         if !anchored
@@ -3530,9 +3552,14 @@ impl NativeTextIndex {
                         path_mode,
                         &mut context,
                     )?;
-                    if let Some(row) =
-                        observation.find_included(&record.path, context.budget)?
+                    let mut admitted = observation.find_included(&record.path, context.budget)?;
+                    if admitted.is_some()
+                        && let Some(scope) = check_candidate_path.as_mut()
+                        && !scope.allows(&record.path, context.budget)?
                     {
+                        admitted = None;
+                    }
+                    if let Some(row) = admitted {
                         if row.byte_len != record.byte_len {
                             return Err(IndexError::DigestConflict);
                         }
@@ -3952,6 +3979,11 @@ impl NativeTextIndex {
                             })?;
                             hit.score = f64::from(ranked.score.total());
                             hit.code_search = Some(ranked.matched);
+                        }
+                        if order_by_path {
+                            // The canonical Q comparator reduces to repo/path when
+                            // every representative has the same rank score.
+                            hit.score = 1.0;
                         }
                         groups.consider_with(
                             (hit, truth, matched_path && !matching.matched, None),

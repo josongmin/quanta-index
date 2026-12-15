@@ -665,6 +665,7 @@ impl NativeQueryReader<'_> {
         instance: &InstanceSpec,
         query: TextQueryRequest,
         after: Option<NativeTextPathCursorV1>,
+        options: quanta_index_contract::native_protocol::NativeProtectedTextPathOptionsV1,
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
     ) -> Result<AdmittedNativePublicationReply, NativeQueryError> {
@@ -675,6 +676,7 @@ impl NativeQueryReader<'_> {
             scoped.admitted_instance(expected, profile, instance)?,
             query,
             after,
+            options,
             &scoped.budget(budget)?,
             memory,
         )?)

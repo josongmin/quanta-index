@@ -303,11 +303,11 @@ pub(super) fn dispatch(
                         })
                     }
                     NativeReadSessionRequest::SearchProtectedTextPathPageV1 {
-                        instance, query, after, scope, ..
+                        instance, query, after, scope, options, ..
                     } => {
                         page::search_paths(
                             dispatcher, ticket, attempt, session, instance, &query, after,
-                            page::PathPageScope::Protected(scope),
+                            page::PathPageScope::Protected(scope, &options),
                             &page::SessionTextOrders { sessions, uid, session }, &mut work,
                             &timer, control,
                         )

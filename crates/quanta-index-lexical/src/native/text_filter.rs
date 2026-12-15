@@ -213,17 +213,72 @@ pub(super) fn protected_path_owner(
     }
 }
 
+/// A query-local matcher over paths from the verified manifest. Work cells
+/// are bounded separately from the Source metadata and document byte grants.
+pub(super) struct ProtectedPathMatcher<'a> {
+    scope: &'a quanta_index_contract::native_protocol::NativeSourcePathScopeV1,
+    cells_left: usize,
+    _scratch: Option<MemoryLease>,
+}
+
+impl<'a> ProtectedPathMatcher<'a> {
+    pub(super) fn new(
+        scope: &'a quanta_index_contract::native_protocol::NativeSourcePathScopeV1,
+        budget: &WorkBudget,
+    ) -> Result<Self, IndexError> {
+        use quanta_index_contract::native_protocol::{
+            MAX_SOURCE_PATH_MATCH_CELLS_V1, NativeSourcePathScopeV1,
+        };
+        let scratch = u64::try_from(NativeSourcePathScopeV1::maximum_scratch_bytes())
+            .map_err(|_width| IndexError::ResourceLimited)?;
+        Ok(Self {
+            scope,
+            cells_left: MAX_SOURCE_PATH_MATCH_CELLS_V1,
+            _scratch: budget.reserve_memory(scratch, MemoryLifetime::Temporary)?,
+        })
+    }
+
+    pub(super) fn allows(&mut self, path: &str, budget: &mut WorkBudget) -> Result<bool, IndexError> {
+        if !quanta_index_contract::index::is_canonical_source_path(path) {
+            return Err(IndexError::DigestConflict);
+        }
+        budget.charge(WorkUsage {
+            bytes: u64::try_from(path.len()).map_err(|_width| IndexError::ResourceLimited)?,
+            ..WorkUsage::default()
+        })?;
+        let axes = [path];
+        let cells = self.scope.work_cells(&axes).ok_or(IndexError::ResourceLimited)?;
+        self.cells_left = self.cells_left.checked_sub(cells).ok_or(IndexError::ResourceLimited)?;
+        let matched = self.scope.matches_paths(&axes);
+        budget.checkpoint()?;
+        Ok(matched)
+    }
+}
+
 pub(super) fn select_protected_paths(
     index: &NativeTextIndex,
     observation: &ProtectedTextObservation,
     repository: &RepoId,
+    mut scope: Option<&mut ProtectedPathMatcher<'_>>,
     context: &mut TextReadContext<'_>,
 ) -> Result<OwnerSelection, IndexError> {
-    let count =
-        u64::try_from(observation.included().len()).map_err(|_width| IndexError::ResourceLimited)?;
-    super::text_universe::TextOwnerCursor::check_candidate_bound(count)?;
+    if scope.is_none() {
+        let count = u64::try_from(observation.included().len())
+            .map_err(|_width| IndexError::ResourceLimited)?;
+        super::text_universe::TextOwnerCursor::check_candidate_bound(count)?;
+    }
     let mut selected = RepositoryOwners::default();
     for row in observation.included() {
+        if let Some(scope) = scope.as_mut() {
+            if !scope.allows(&row.path, context.budget)? {
+                continue;
+            }
+            let count = u64::try_from(selected.rows.len())
+                .ok()
+                .and_then(|count| count.checked_add(1))
+                .ok_or(IndexError::ResourceLimited)?;
+            super::text_universe::TextOwnerCursor::check_candidate_bound(count)?;
+        }
         let (owner, source) = protected_path_owner(index, &row.path, repository, context)?;
         selected.push(owner, source, context.budget)?;
     }
