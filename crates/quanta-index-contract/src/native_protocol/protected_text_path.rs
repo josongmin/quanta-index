@@ -102,6 +102,13 @@ pub struct NativeSourcePathScopeV1 {
     tokens: usize,
 }
 
+/// Request-local workspace for evaluating a compiled Source path scope.
+#[derive(Debug, Default)]
+pub struct NativeSourcePathMatchScratchV1 {
+    chars: Vec<char>,
+    rows: Vec<bool>,
+}
+
 impl NativeSourcePathScopeV1 {
     fn check_pattern_bounds(patterns: &[NativeSourcePathPatternV1]) -> Result<usize, &'static str> {
         if patterns.len() > MAX_SOURCE_PATH_SCOPE_PATTERN_COUNT_V1 {
@@ -195,23 +202,24 @@ impl NativeSourcePathScopeV1 {
     }
 
     pub fn matches_paths(&self, paths: &[&str]) -> bool {
+        self.matches_paths_with_scratch(paths, &mut NativeSourcePathMatchScratchV1::default())
+    }
+
+    pub fn matches_paths_with_scratch(
+        &self,
+        paths: &[&str],
+        scratch: &mut NativeSourcePathMatchScratchV1,
+    ) -> bool {
         if self.is_empty() || paths.is_empty() {
             return self.include.is_empty();
         }
-        let longest = paths
-            .iter()
-            .map(|path| path.len())
-            .max()
-            .unwrap_or_default();
-        let mut chars = Vec::with_capacity(longest);
-        let mut rows = Vec::new();
+        let NativeSourcePathMatchScratchV1 { chars, rows } = scratch;
         let mut any = |branch: &[GlobPattern]| {
             paths.iter().any(|path| {
                 chars.clear();
+                chars.reserve_exact(path.len());
                 chars.extend(path.chars());
-                branch
-                    .iter()
-                    .any(|pattern| pattern.matches(&chars, &mut rows))
+                branch.iter().any(|pattern| pattern.matches(chars, rows))
             })
         };
         (self.include.is_empty() || any(&self.include))

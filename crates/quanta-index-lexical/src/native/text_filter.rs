@@ -218,7 +218,8 @@ pub(super) fn protected_path_owner(
 pub(super) struct ProtectedPathMatcher<'a> {
     scope: &'a quanta_index_contract::native_protocol::NativeSourcePathScopeV1,
     cells_left: usize,
-    _scratch: Option<MemoryLease>,
+    scratch: quanta_index_contract::native_protocol::NativeSourcePathMatchScratchV1,
+    _scratch_lease: Option<MemoryLease>,
 }
 
 impl<'a> ProtectedPathMatcher<'a> {
@@ -229,16 +230,21 @@ impl<'a> ProtectedPathMatcher<'a> {
         use quanta_index_contract::native_protocol::{
             MAX_SOURCE_PATH_MATCH_CELLS_V1, NativeSourcePathScopeV1,
         };
-        let scratch = u64::try_from(NativeSourcePathScopeV1::maximum_scratch_bytes())
+        let scratch_bytes = u64::try_from(NativeSourcePathScopeV1::maximum_scratch_bytes())
             .map_err(|_width| IndexError::ResourceLimited)?;
         Ok(Self {
             scope,
             cells_left: MAX_SOURCE_PATH_MATCH_CELLS_V1,
-            _scratch: budget.reserve_memory(scratch, MemoryLifetime::Temporary)?,
+            scratch: Default::default(),
+            _scratch_lease: budget.reserve_memory(scratch_bytes, MemoryLifetime::Temporary)?,
         })
     }
 
-    pub(super) fn allows(&mut self, path: &str, budget: &mut WorkBudget) -> Result<bool, IndexError> {
+    pub(super) fn allows(
+        &mut self,
+        path: &str,
+        budget: &mut WorkBudget,
+    ) -> Result<bool, IndexError> {
         if !quanta_index_contract::index::is_canonical_source_path(path) {
             return Err(IndexError::DigestConflict);
         }
@@ -247,9 +253,17 @@ impl<'a> ProtectedPathMatcher<'a> {
             ..WorkUsage::default()
         })?;
         let axes = [path];
-        let cells = self.scope.work_cells(&axes).ok_or(IndexError::ResourceLimited)?;
-        self.cells_left = self.cells_left.checked_sub(cells).ok_or(IndexError::ResourceLimited)?;
-        let matched = self.scope.matches_paths(&axes);
+        let cells = self
+            .scope
+            .work_cells(&axes)
+            .ok_or(IndexError::ResourceLimited)?;
+        self.cells_left = self
+            .cells_left
+            .checked_sub(cells)
+            .ok_or(IndexError::ResourceLimited)?;
+        let matched = self
+            .scope
+            .matches_paths_with_scratch(&axes, &mut self.scratch);
         budget.checkpoint()?;
         Ok(matched)
     }
