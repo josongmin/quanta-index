@@ -351,102 +351,92 @@ pub(super) fn response_matches_request(
     response: &NativeIndexResponse,
 ) -> bool {
     use NativeIndexResponse as S;
+    use NativeReadSessionReply as Reply;
     use NativeReadSessionRequest as R;
-    match (request, response) {
-        (R::Open { selection, .. }, S::ReadSession(NativeReadSessionReply::Status(status))) => {
-            validate_open(*selection, status).is_ok()
-        }
-        (
-            R::OpenProtectedStructuralV1 { scope, .. },
-            S::ReadSession(NativeReadSessionReply::Status(status)),
-        ) => scope
-            .selection_v1()
-            .is_ok_and(|selection| validate_open(selection, status).is_ok()),
-        (
-            R::Renew { session, revision },
-            S::ReadSession(NativeReadSessionReply::Status(status)),
-        ) => {
-            status.session == *session
-                && revision.checked_add(1) == Some(status.revision)
-                && status.state == NativeReadSessionState::Active
-        }
-        (R::Status(session), S::ReadSession(NativeReadSessionReply::Status(status))) => {
-            status.session == *session
-        }
-        (R::Release(session), S::ReadSession(NativeReadSessionReply::Released { status, .. })) => {
-            status.session == *session && status.state == NativeReadSessionState::Released
-        }
-        (
-            R::ReleaseOpenV1 { selection, .. },
-            S::ReadSession(NativeReadSessionReply::Released { status, .. }),
-        ) => {
-            selection_matches(*selection, status.view)
-                && status.state == NativeReadSessionState::Released
-        }
-        (R::Settlement(session), S::ReadSession(NativeReadSessionReply::Settlement(result))) => {
-            result.session == *session
-        }
-        (R::ReadProfile { session }, S::ReadSessionProfile(result)) => result.session == *session,
-        (R::SearchDslV1 { session, .. }, S::DslPageV1(page)) => page.session == *session,
-        (
-            R::ReadDslRuntimeCatalogV1 {
-                session, offset, ..
-            },
-            S::DslRuntimeCatalogPageV1(page),
-        ) => page.session == *session && page.matches_offset_v1(*offset),
-        (R::ReadDslStructuralChunksV1 { session, .. }, S::DslStructuralChunksPageV1(page)) => {
-            page.session == *session
-        }
-        (R::ReadDslStructuralChunksV2 { session, .. }, S::DslStructuralChunksPageV2(page)) => {
-            page.session == *session
-        }
-        (R::ReadHistoryCut { session, instance }, S::HistoryCut(result)) => {
-            result.session == *session && result.instance == *instance
-        }
-        (R::ReadHistoryGeneration { session, instance }, S::HistoryGeneration(result)) => {
-            result.session == *session && result.instance == *instance
-        }
-        (R::SearchText { instance, .. }, S::TextRanked(result)) => result.instance == *instance,
-        (R::SearchText { instance, .. }, S::TextPathRankedV1(result)) => {
-            result.ranked.ranking.instance == *instance
-        }
-        (
-            R::SearchTextPage {
-                session, instance, ..
-            },
-            S::TextRankedPage(result),
-        ) => result.session == *session && result.instance == *instance,
-        (
-            R::SearchTextPathPageV1 {
-                session,
-                instance,
-                repository,
-                ..
-            },
-            S::TextPathPageV1(page),
-        ) => {
-            page.session == *session
-                && page.ranked.ranking.instance == *instance
-                && repository.as_ref().is_none_or(|expected| {
-                    page.ranked.repositories.iter().all(|repo| repo == expected)
-                })
-        }
-        (
-            R::SearchHybridFile {
-                session,
-                text_instance,
-                semantic_instance,
-                file_top_k,
-                ..
-            },
-            S::HybridFileRanked(result),
-        ) => {
-            result.session == *session
-                && result.text_instance == *text_instance
-                && result.semantic_instance == *semantic_instance
-                && result.file_top_k == *file_top_k
-        }
-        _ => false,
+
+    // Exhaustive over the request so a newly added operation must define its
+    // admitted acknowledgement and correlation fields.
+    match request {
+        R::Open { selection, .. } => matches!(response,
+            S::ReadSession(Reply::Status(status)) if validate_open(*selection, status).is_ok()),
+        R::OpenProtectedTextV1 { scope, .. } => matches!(response,
+            S::ReadSession(Reply::Status(status))
+                if validate_open(ViewSelection::Exact(scope.view), status).is_ok()),
+        R::OpenProtectedStructuralV1 { scope, .. } => matches!(response,
+            S::ReadSession(Reply::Status(status)) if scope
+                .selection_v1()
+                .is_ok_and(|selection| validate_open(selection, status).is_ok())),
+        R::Renew { session, revision } => matches!(response,
+            S::ReadSession(Reply::Status(status))
+                if status.session == *session
+                    && revision.checked_add(1) == Some(status.revision)
+                    && status.state == NativeReadSessionState::Active),
+        R::Status(session) => matches!(response,
+            S::ReadSession(Reply::Status(status)) if status.session == *session),
+        R::Release(session) => matches!(response,
+            S::ReadSession(Reply::Released { status, .. })
+                if status.session == *session && status.state == NativeReadSessionState::Released),
+        R::ReleaseOpenV1 { selection, .. } => matches!(response,
+            S::ReadSession(Reply::Released { status, .. })
+                if selection_matches(*selection, status.view)
+                    && status.state == NativeReadSessionState::Released),
+        R::Settlement(session) => matches!(response,
+            S::ReadSession(Reply::Settlement(result)) if result.session == *session),
+        R::ReadProfile { session } => matches!(response,
+            S::ReadSessionProfile(result) if result.session == *session),
+        R::SearchDslV1 { session, .. } => matches!(response,
+            S::DslPageV1(page) if page.session == *session),
+        R::ReadDslRuntimeCatalogV1 {
+            session, offset, ..
+        } => matches!(response,
+            S::DslRuntimeCatalogPageV1(page)
+                if page.session == *session && page.matches_offset_v1(*offset)),
+        R::ReadDslStructuralChunksV1 { session, .. } => matches!(response,
+            S::DslStructuralChunksPageV1(page) if page.session == *session),
+        R::ReadDslStructuralChunksV2 { session, .. } => matches!(response,
+            S::DslStructuralChunksPageV2(page) if page.session == *session),
+        R::ReadHistoryCut { session, instance } => matches!(response,
+            S::HistoryCut(result) if result.session == *session && result.instance == *instance),
+        R::ReadHistoryGeneration { session, instance } => matches!(response,
+            S::HistoryGeneration(result)
+                if result.session == *session && result.instance == *instance),
+        R::SearchText { instance, .. } => match response {
+            S::TextRanked(result) => result.instance == *instance,
+            S::TextPathRankedV1(result) => result.ranked.ranking.instance == *instance,
+            _ => false,
+        },
+        R::SearchTextPage {
+            session, instance, ..
+        } => matches!(response,
+            S::TextRankedPage(result) if result.session == *session && result.instance == *instance),
+        R::SearchTextPathPageV1 {
+            session,
+            instance,
+            repository,
+            ..
+        } => matches!(response,
+            S::TextPathPageV1(page)
+                if page.session == *session
+                    && page.ranked.ranking.instance == *instance
+                    && path_page_v1::repositories_match(repository.as_ref(), page)),
+        R::SearchProtectedTextPathPageV1 {
+            session, instance, ..
+        } => matches!(response,
+            S::TextPathPageV1(page)
+                if page.session == *session && page.ranked.ranking.instance == *instance),
+        R::SearchHybridFile {
+            session,
+            text_instance,
+            semantic_instance,
+            file_top_k,
+            ..
+        } => matches!(response, S::HybridFileRanked(result)
+                if result.session == *session
+                    && result.text_instance == *text_instance
+                    && result.semantic_instance == *semantic_instance
+                    && result.file_top_k == *file_top_k),
+        // These search results use their dedicated ordinary SDK routes.
+        R::SearchHistory { .. } | R::SearchTextMatches { .. } => false,
     }
 }
 

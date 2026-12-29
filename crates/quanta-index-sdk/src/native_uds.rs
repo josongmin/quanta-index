@@ -881,13 +881,28 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
     /// memory scope. The returned owner retains both raw and decoded charges.
     /// Error replies remain canonical `NativeIndexResponse::Error` values so
     /// their bounded message stays charged until this owner is dropped.
-    /// History search pages use [Self::search_history_in_read_session].
+    /// Protected Text path pages use [Self::search_protected_text_path_page_admitted_v1]
+    /// to validate the complete read scope. History search pages use
+    /// [Self::search_history_in_read_session].
     pub fn request_publication_admitted(
         &self,
         payload: NativeIndexRequest,
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
     ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
+        // A wire digest alone cannot validate a protected page against the caller's
+        // original scope. Only the typed method has that scope and the lease.
+        if matches!(
+            &payload,
+            NativeIndexRequest::ReadSession(
+                NativeReadSessionRequest::SearchProtectedTextPathPageV1 { .. }
+            )
+        ) {
+            return Err(NativeUdsError::Protocol(
+                "protected Text path pages require search_protected_text_path_page_admitted_v1"
+                    .into(),
+            ));
+        }
         if let NativeIndexRequest::QueryGraph {
             selection, query, ..
         } = &payload

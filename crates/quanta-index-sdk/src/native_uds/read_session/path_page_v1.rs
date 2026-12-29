@@ -150,17 +150,16 @@ impl<'a> PathPageScope<'a> {
     }
 }
 
+pub(super) fn repositories_match(expected: Option<&RepoId>, page: &NativeTextPathPageV1) -> bool {
+    expected.is_none_or(|expected| page.ranked.repositories.iter().all(|repo| repo == expected))
+}
+
 pub(super) fn validate_protected_path_page(
     protected: Option<&NativeProtectedTextReadScopeV1>,
     order: NativeTextPathOrderV1,
     page: &NativeTextPathPageV1,
 ) -> Result<(), NativeUdsError> {
-    if protected.is_some_and(|scope| {
-        page.ranked
-            .repositories
-            .iter()
-            .any(|repository| repository != &scope.repository)
-    }) {
+    if !repositories_match(protected.map(|scope| &scope.repository), page) {
         return Err(NativeUdsError::Protocol(
             "protected Text path page contains another repository".into(),
         ));

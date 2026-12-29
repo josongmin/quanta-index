@@ -18,7 +18,6 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         memory: &MemoryScope,
     ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
         self.open_read_session_request_admitted(
-            selection,
             NativeReadSessionRequest::Open {
                 selection,
                 open_key,
@@ -37,7 +36,6 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         memory: &MemoryScope,
     ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
         self.open_read_session_request_admitted(
-            ViewSelection::Exact(scope.view),
             NativeReadSessionRequest::OpenProtectedTextV1 { scope, open_key },
             budget,
             memory,
@@ -52,11 +50,10 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
     ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
-        let selection = scope
+        let _selection = scope
             .selection_v1()
             .map_err(|reason| NativeUdsError::Protocol(reason.to_owned()))?;
         self.open_read_session_request_admitted(
-            selection,
             NativeReadSessionRequest::OpenProtectedStructuralV1 { scope, open_key },
             budget,
             memory,
@@ -65,26 +62,15 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
 
     fn open_read_session_request_admitted(
         &self,
-        selection: ViewSelection,
         request: NativeReadSessionRequest,
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
     ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
-        admitted_budget_checkpoint(budget)?;
-        let request = NativeIndexRequest::ReadSession(request);
-        let reply = self.request_publication_admitted_ref(&request, budget, memory)?;
-        match reply.response() {
-            NativeIndexResponse::ReadSession(NativeReadSessionReply::Status(status)) => {
-                validate_open(selection, status)?
-            }
-            NativeIndexResponse::Error(_) => {}
-            _ => {
-                return Err(NativeUdsError::Protocol(
-                    "unexpected read session open reply".into(),
-                ));
-            }
-        }
-        Ok(reply)
+        self.request_publication_admitted_ref(
+            &NativeIndexRequest::ReadSession(request),
+            budget,
+            memory,
+        )
     }
 
     pub fn read_session_profile_admitted(

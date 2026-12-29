@@ -1100,6 +1100,170 @@ fn admitted_path_projection_and_page_accept_bound_uds_replies() -> TestResult {
 }
 
 #[test]
+fn protected_text_admitted_routes_bind_open_and_path_page() -> TestResult {
+    use quanta_index_contract::native_protocol::{
+        NativeProtectedTextPathOptionsV1, NativeTextPathPageV1, NativeTextPathRankingV1,
+        native_protected_text_path_query_digest_v1,
+    };
+
+    let (status, text_page, instance, _) = super::super::page::tests::fixture()?;
+    let protected = NativeProtectedTextReadScopeV1 {
+        view: status.view,
+        repository: RepoId::new("protected-repo")?,
+        revision: RevisionId::new("protected-rev")?,
+    };
+    let key = [72; 32];
+    let open_request =
+        NativeIndexRequest::ReadSession(NativeReadSessionRequest::OpenProtectedTextV1 {
+            scope: protected.clone(),
+            open_key: key,
+        });
+    let mut foreign_view = status;
+    foreign_view.view.digest = Digest([90; 32]);
+    let (memory, counts) = scope();
+    for (reply_status, accepted) in [(status, true), (foreign_view, false)] {
+        let response =
+            NativeIndexResponse::ReadSession(NativeReadSessionReply::Status(reply_status));
+        let result = exchange(open_request.clone(), response.clone(), |client| {
+            client.open_protected_text_read_session_admitted_v1(
+                protected.clone(),
+                key,
+                &budget(),
+                &memory,
+            )
+        })?;
+        if accepted {
+            if result?.response() != &response {
+                return Err("protected Open lost its original acknowledgement".into());
+            }
+        } else if !matches!(&result, Err(NativeUdsError::Protocol(message))
+            if message == "unexpected Native publication response variant")
+        {
+            return Err(format!("protected Open failed to bind its view: {result:?}").into());
+        }
+        empty(&counts);
+    }
+
+    let query = TextQueryRequest {
+        query_text: "select:path alpha".into(),
+        ..text_query()
+    };
+    let scope_digest = protected.repository_revision_digest()?;
+    let options = NativeProtectedTextPathOptionsV1::default();
+    let query_digest =
+        native_protected_text_path_query_digest_v1(instance, &query, scope_digest, &options)?;
+    let hit = text_page
+        .hits
+        .into_iter()
+        .next()
+        .ok_or("fixture path hit")?;
+    let page = NativeTextPathPageV1 {
+        session: status.session,
+        ranked: NativeTextPathRankingV1 {
+            ranking: NativeTextResult {
+                view: status.view,
+                instance,
+                coverage: NativeTextCoverage::CoreRequired,
+                artifact: text_page.artifact,
+                matched: 2,
+                exhaustive: true,
+                hits: vec![hit.clone()],
+            },
+            repositories: vec![protected.repository.clone()],
+        },
+        remaining: 2,
+        after: Some(NativeTextPathCursorV1 {
+            view: status.view,
+            instance,
+            query: query_digest,
+            artifact: text_page.artifact,
+            score: hit.score,
+            repository: protected.repository.clone(),
+            path: hit.path,
+        }),
+        code_search: Vec::new(),
+    };
+    let mut foreign_repo = page.clone();
+    foreign_repo.ranked.repositories = vec![RepoId::new("foreign-repo")?];
+    foreign_repo.ranked.ranking.matched = 1;
+    foreign_repo.remaining = 1;
+    foreign_repo.after = None;
+    let mut foreign_cursor = page.clone();
+    foreign_cursor
+        .after
+        .as_mut()
+        .ok_or("fixture path cursor")?
+        .query = Digest([93; 32]);
+    let request =
+        NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchProtectedTextPathPageV1 {
+            session: status.session,
+            instance,
+            query: query.clone(),
+            after: None,
+            scope: scope_digest,
+            options: options.clone(),
+        });
+
+    let directory = tempfile::tempdir()?;
+    let disconnected = NativeUdsClient::new(directory.path().join("absent.sock"));
+    let (raw_memory, raw_counts) = scope();
+    let raw_result =
+        disconnected.request_publication_admitted(request.clone(), &budget(), &raw_memory);
+    if !matches!(&raw_result, Err(NativeUdsError::Protocol(message))
+        if message == "protected Text path pages require search_protected_text_path_page_admitted_v1")
+    {
+        return Err(format!("raw protected page reached transport: {raw_result:?}").into());
+    }
+    assert_eq!(raw_counts.temporary_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(raw_counts.retained_calls.load(Ordering::SeqCst), 0);
+    empty(&raw_counts);
+
+    let mut foreign_session = page.clone();
+    foreign_session.session = NativeReadSessionId([99; 32]);
+    let mut foreign_instance = page.clone();
+    foreign_instance.ranked.ranking.instance = IndexInstanceId([99; 16]);
+    let mismatched = Some("unexpected Native publication response variant");
+    for (page, refusal) in [
+        (page, None),
+        (foreign_session, mismatched),
+        (foreign_instance, mismatched),
+        (
+            foreign_repo,
+            Some("protected Text path page contains another repository"),
+        ),
+        (
+            foreign_cursor,
+            Some("text path continuation is not its last group"),
+        ),
+    ] {
+        let response = NativeIndexResponse::TextPathPageV1(page);
+        let result = exchange(request.clone(), response.clone(), |client| {
+            client.search_protected_text_path_page_admitted_v1(
+                &status,
+                &protected,
+                instance,
+                query.clone(),
+                None,
+                options.clone(),
+                &budget(),
+                &memory,
+            )
+        })?;
+        match (refusal, result) {
+            (None, Ok(reply)) if reply.response() == &response => {}
+            (Some(expected), Err(NativeUdsError::Protocol(message))) if message == expected => {}
+            (expected, actual) => {
+                return Err(
+                    format!("protected path page expected {expected:?}: {actual:?}").into(),
+                );
+            }
+        }
+        empty(&counts);
+    }
+    Ok(())
+}
+
+#[test]
 fn admitted_read_parser_and_validator_denials_fail_closed_before_scratch_birth() -> TestResult {
     let (status, profile) = super::super::profile::tests::fixture()?;
     let (memory, counts) = scope();
