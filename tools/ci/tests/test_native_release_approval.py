@@ -645,13 +645,25 @@ def test_retirement_approval_publishes_canonical_receipt_and_replays_exactly(
     target.write_bytes(b"foreign")
     with pytest.raises(launcher.PersistenceUncertain, match="retained control file"):
         approval.approve_selected_install(request, **retry)
+    with pytest.raises(launcher.SelectionError, match="Native release approval JSON differs"):
+        launcher.serve_selection(
+            Path(request["selection_path"]), approval_path=target, decision_policy_path=policy
+        )
     assert target.read_bytes() == b"foreign"
     nested = b'{"payload":' + b"[" * 3000 + b"null" + b"]" * 3000 + b"}"
     assert len(nested) <= launcher.MAX_NATIVE_RECEIPT_BYTES
     target.write_bytes(nested)
     with pytest.raises(launcher.PersistenceUncertain, match="retained control file"):
         approval.approve_selected_install(request, **retry)
-    with pytest.raises(launcher.SelectionError, match="release approval JSON differs"):
+    # The Python recursion limit can reject the bytes during parsing or encoding.
+    # If both succeed, the missing signature still invalidates the envelope.
+    with pytest.raises(
+        launcher.SelectionError,
+        match=(
+            r"Native release approval (?:JSON differs:|differs: Native release approval "
+            r"envelope (?:differs|is nested too deeply))"
+        ),
+    ):
         launcher.serve_selection(
             Path(request["selection_path"]), approval_path=target, decision_policy_path=policy
         )
@@ -659,9 +671,10 @@ def test_retirement_approval_publishes_canonical_receipt_and_replays_exactly(
 
     target.write_bytes(exact)
     installed["active-generation.json"] = nested
-    with pytest.raises(ValueError, match="installed Product generation JSON differs"):
+    generation_error = r"installed Product generation (?:JSON differs|signature envelope differs)"
+    with pytest.raises(ValueError, match=generation_error):
         approval.approve_selected_install(request, **retry)
-    with pytest.raises(launcher.SelectionError, match="installed Product generation JSON differs"):
+    with pytest.raises(launcher.SelectionError, match=generation_error):
         launcher.serve_selection(
             Path(request["selection_path"]), approval_path=target, decision_policy_path=policy
         )
