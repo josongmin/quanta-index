@@ -4404,6 +4404,7 @@ dependencies = [
  "quanta-index-contract",
  "quanta-index-ipc",
  "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "thiserror",
