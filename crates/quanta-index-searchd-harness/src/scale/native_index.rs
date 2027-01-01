@@ -51,6 +51,29 @@ use trace::NativeTrace;
 #[path = "native_index/executable.rs"]
 mod executable;
 use executable::NativeExecutable;
+
+impl NativeExecutable {
+    fn writer_preflight(&self, config: &Path, sqlite_temp: &Path) -> Result<()> {
+        anyhow::ensure!(
+            config.is_absolute() && sqlite_temp.is_absolute(),
+            "product writer preflight requires absolute config and SQLite temp paths"
+        );
+        self.verify()
+            .context("native executable changed before writer preflight")?;
+        #[cfg(target_os = "linux")]
+        {
+            ProductXfsProfile::preflight_command(self.command(Some(sqlite_temp))?, config)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            anyhow::bail!("Native writer preflight requires Linux XFS StateRoot quota");
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            ProductXfsProfile::preflight(self.path(), config, sqlite_temp)
+        }
+    }
+}
 #[path = "native_index/lifecycle.rs"]
 mod lifecycle;
 pub use lifecycle::NativeSession;

@@ -247,27 +247,6 @@ impl NativeExecutable {
                 .spawn_v1()?,
         )
     }
-
-    pub(super) fn writer_preflight(&self, config: &Path, sqlite_temp: &Path) -> Result<()> {
-        ensure!(
-            config.is_absolute() && sqlite_temp.is_absolute(),
-            "product writer preflight requires absolute config and SQLite temp paths"
-        );
-        self.verify()
-            .context("native executable changed before writer preflight")?;
-        #[cfg(target_os = "linux")]
-        {
-            ProductXfsProfile::preflight_command(self.command(Some(sqlite_temp))?, config)
-        }
-        #[cfg(target_os = "macos")]
-        {
-            anyhow::bail!("Native writer preflight requires Linux XFS StateRoot quota");
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            ProductXfsProfile::preflight(&self.path, config, sqlite_temp)
-        }
-    }
 }
 
 #[cfg(test)]
